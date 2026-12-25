@@ -30,9 +30,11 @@ description: 상품 링크나 엑셀로 어딩 ERP의 신규 비공개 상품·�
 5. 필요한 도시·담당자·항공사·공항·출발지를 `product_import_lookups({requests:[{key,kind,query?}]})`로 묶는다. 서로 다른 공항은 함께 조회하고 같은 검색은 재사용한다. 출발지 `kind:'departport'`는 productId 없이 현재 목록에서 찾는다. 반환된 정확한 label/value만 사용하고 실패한 key만 다시 조회한다. 도구가 없는 구버전에서만 `product_import_lookup`을 각각 사용한다.
 6. `product_import_prepare`에 근거와 등록 매핑을 전달한다. 전체 일차·식사와 연령별 기본가/유류할증 합계, 왕복 날짜·현지 시각·실제 공항·항공사·비행시간(분)을 검사한다. 시차가 명시된 일시는 `product_import_flight_minutes`를 쓸 수 있다. 임의의 0원·불포함·미정으로 누락값을 숨기지 않는다. 검증 오류는 모아서 같은 작업에 수정한다.
 7. 요청 범위 전체를 `product_import_review`로 내부 검토한다. 사용자가 승인 제출과 등록을 AI에게 명시적으로 맡겼다면 앞선 대화의 위임도 같은 범위에서 유효하다. 반환된 `id/companyId/accountName/planDigest/scopeDigest/scope` 그대로 `product_import_approve`에 전달하고 `delegation:{explicitUserRequest:true,userInstruction:'직접 사용자의 위임 원문'}`을 포함한다. 다시 허락을 묻거나 검토 폼 클릭을 기다리지 않는다. 위임이 없을 때만 사용자 검토 링크를 제공한다. 회사·계정·범위·CSRF·만료·1회 실행 검사는 유지하며 제출 결과가 불명확하면 자동 재제출하지 않는다.
-8. 실행 후 위 변경 감지 조회로 진행·오류·최종 결과만 확인한다. `approval-submitted`는 완료가 아니다. `completed` 또는 `completed-over-budget`와 `result.finalCheck='verified'`, 상품 링크를 확인한다. 행사 요청 시 `result.departure.eventUrl`까지 확인한다.
+8. 실행 후 위 변경 감지 조회로 진행·오류·최종 결과만 확인한다. `approval-submitted`는 완료가 아니다. `completed` 또는 `completed-over-budget`와 `result.finalCheck='verified'`, 상품 링크를 확인한다. 행사 요청 시 `result.departure.eventUrl`까지 확인한다. **행사는 만들 때 일정을 복사해 가므로 나중에 붙인 카드는 행사에 들어가지 않는다.** 콘텐츠 카드와 행사가 모두 필요하면 6번에서 `registration.departure`를 빼고 시즌까지만 등록한 뒤 9번(카드) → 11번(행사) 순서로 진행한다.
 9. 원문 일정에 관광지·식당·선택관광이 있으면(또는 이미 만든 콘텐츠를 일정에 붙여 달라는 요청이면) `product_day_contents_schema`의 [day-contents.md](references/day-contents.md)대로 같은 작업에서 `product_day_contents_prepare` → `product_day_contents_review` → (같은 범위의 지시·위임 시 추가 질문 없이) `product_day_contents_register`를 이어서 실행하고 위 변경 감지 조회의 `.dayContents`로 확인한다. 패키지 결과가 검증된 작업이면 상품·일정표 번호를 생략한다. 기존 상품이면 `productId`·`scheduleId`를 지정한다. 기존 콘텐츠는 번호나 같은 종류·도시·이름으로 재사용하고 없는 것만 만든다.
-10. 마지막 요청까지 완료하면 `product_import_close`로 종료한다. 후속 작업이 남으면 세션을 유지한다. 사용자의 수동 편집을 버릴 수 있으면 먼저 확인한다.
+10. 상품 상세의 추가옵션 탭(싱글룸·객실 업그레이드·추가 서비스 같은 가격 항목)을 요청하면 `product_extra_options_schema`의 [extra-options.md](references/extra-options.md)대로 `product_extra_options_prepare` → `product_extra_options_review` → (같은 범위의 지시·위임 시) `product_extra_options_register`를 실행하고 `.extraOptions`로 확인한다. 일정 카드의 선택관광과 다른 기능이다. 검증된 작업이면 상품·행사 번호를 생략한다.
+11. 행사를 미뤄 두었으면 카드의 `.dayContents.status='completed'`를 확인한 뒤 같은 작업번호로 `product_import_resume({id,departure:{create:true,status}})`를 호출한다. 돌려받은 새 작업번호로 7~8번을 행사 범위만 다시 진행한다. 처음 위임에 행사가 포함돼 있으면 다시 묻지 않는다. 추가옵션은 행사에도 들어가도록 이 새 작업번호로 등록한다.
+12. 마지막 요청까지 완료하면 `product_import_close`로 종료한다. 후속 작업이 남으면 세션을 유지한다. 사용자의 수동 편집을 버릴 수 있으면 먼저 확인한다.
 
 ## 자유여행(FIT) 상품
 
@@ -40,7 +42,7 @@ description: 상품 링크나 엑셀로 어딩 ERP의 신규 비공개 상품·�
 
 ## 범위와 실패 처리
 
-신규 비공개 상품용이다. 기본 → 이미지·상세 → 전체 일정 → 요청한 시즌 → 요청한 행사 → 독립 재조회를 수행한다. 현재 시즌은 KRW·왕복 항공·출발일 1건만 지원한다. 행사 요청이 있을 때만 `registration.departure={create:true,status:'3'|'4'}`를 넣고 사용자 요청이나 위임받은 운영값을 적용한다. 저장한 시즌을 행사에 연결하며 중복 시즌을 만들지 않는다. 기존 상품 덮어쓰기·다중 행사·호텔 배정·판매 공개는 지원하지 않는다. 요청 범위를 줄여 완료 처리하지 않는다.
+신규 비공개 상품용이다. 기본 → 이미지·상세 → 전체 일정 → 요청한 시즌 → 콘텐츠 카드 → 요청한 행사 → 독립 재조회를 수행한다. 현재 시즌은 KRW·왕복 항공·출발일 1건만 지원한다. 행사 요청이 있을 때만 `registration.departure={create:true,status:'3'|'4'}`를 넣고 사용자 요청이나 위임받은 운영값을 적용한다. 저장한 시즌을 행사에 연결하며 중복 시즌을 만들지 않는다. 기존 상품 덮어쓰기·다중 행사·호텔 배정·판매 공개는 지원하지 않는다. 요청 범위를 줄여 완료 처리하지 않는다.
 
 `review-preparation-failed`이고 `failure.retryable=true`이면 저장 전 실패이므로 같은 작업을 수정해 다시 검토한다. 저장이 시작된 뒤에는 작업번호·상품 링크·장부를 보존한다. 모든 일차가 검증되고 시즌 쓰기 승인 전이거나, 시즌까지 검증되고 행사 쓰기 승인 전인 경우만 `product_import_resume`로 남은 범위를 준비한다. 기존 상품을 재조회한 뒤 남은 단계만 저장한다. 같은 원본의 이어하기는 하나만 생성한다. 결과가 불명확한 쓰기는 자동 재시도하지 않는다.
 

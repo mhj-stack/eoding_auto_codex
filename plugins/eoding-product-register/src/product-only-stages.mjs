@@ -103,7 +103,7 @@ export function createProductOnlyStageAdapters({identity,authorizeWrite,record,b
     const checked=preflight(plan);if(!checked.canExecute)fail(checked.blockers.join('; '));
     if(!same(plan.target,{mode:'NEW'})||!same(createProductOnlyApprovalBinding(plan),plan.approvalBinding))fail('Recovery plan binding changed');
     if(binding||[...states.keys()].some(key=>key!=='basic'))fail('Saved stage reconciliation requires an unused adapter');
-    const {basic,shell,days,dayPrepared,shellBefore}=copy(checkpoint??{});
+    const {basic,shell,days,dayPrepared,shellBefore,dayCards=[]}=copy(checkpoint??{});
     if(!basic||!same(states.get('basic')?.receipt,basic)||!shell||shell.status!=='schedule-saved'||shell.productId!==basic.productId||!id(String(shell.scheduleId))||!same(shell.fields,{title:plan.shell.title,nights:plan.product.nights,days:plan.product.days})||!Array.isArray(days)||days.length!==plan.itinerary.length||!shellBefore||String(shellBefore.productId)!==String(basic.productId)||!same(shellBefore.schedules,[]))fail('Saved checkpoint target or original empty schedule baseline changed');
     const nativeBasic={...basic,productId:String(basic.productId)},nativeShell={...shell,productId:String(shell.productId),scheduleId:String(shell.scheduleId)};
     const nativeDays=days.map((day,index)=>{
@@ -138,11 +138,14 @@ export function createProductOnlyStageAdapters({identity,authorizeWrite,record,b
      const list=await readScheduleList(page,{productId:target.productId});
      if(!same(list.schedules,[{scheduleId:target.scheduleId,...shell.fields}]))fail('Saved schedule membership changed');
      const detailBefore=await readScheduleDetail(page,{productId:target.productId,scheduleId:target.scheduleId});
+     // Content cards linked after the approved days are proven by their own receipts, then left out
+     // so that every originally approved row is still compared exactly.
+     const approvedDetail=dayCards.length?await readScheduleDetail(page,{productId:target.productId,scheduleId:target.scheduleId,excludeCards:dayCards}):detailBefore;
      // Reuse the exact persisted native contract from each historical save.
      // Some ERP layouts have no day-title input: their reviewed title is null,
      // while the custom detail title still contains the approved source title.
      for(const [index,prepared]of dayPrepared.entries()){
-      const p=prepared.expected,after=dayPrepared[index+1]?.before??detailBefore;
+      const p=prepared.expected,after=dayPrepared[index+1]?.before??approvedDetail;
       const proof=verifyPlainDayPersistence(prepared.before,after,{day:p.day,title:p.details[0].title,dayTitle:p.title??'',description:p.details[0].description,meals:Object.fromEntries(Object.entries(p.meals).map(([kind,meal])=>[kind,{type:Number(meal.type),text:meal.text}]))});
       if(proof.detailId!==nativeDays[index].detailId)fail('Saved day independent receipt ID changed');
      }

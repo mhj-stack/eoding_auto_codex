@@ -7,7 +7,7 @@ import { chromium } from 'playwright';
 import { ScheduleSessionBrowser } from '../src/schedule-session.mjs';
 import { startProductOnlyLauncher, validateProductOnlyLaunchPlan } from '../src/product-only-launcher.mjs';
 import { ProductImportPlugin } from '../src/plugin-runtime.mjs';
-import { installProductOnlyFixture, contentControls, addUrl, png, pngHash, tenant } from './fixtures/product-only-page.mjs';
+import { installProductOnlyFixture, productId, scheduleId, contentControls, addUrl, png, pngHash, tenant } from './fixtures/product-only-page.mjs';
 import { installPluginDepartureFixture } from './fixtures/plugin-departure-page.mjs';
 import { registration } from './fixtures/plugin-plan.mjs';
 const sample = JSON.parse(await readFile(new URL('../examples/product.json', import.meta.url)));
@@ -22,6 +22,7 @@ async function fixture(t, options = {}) {
     fields: { title: 'Test season', currency_code: 'KRW', adult_base_price: '100000', child_base_price: '80000', infant_base_price: '10000', adult_fuel_price: '20000', child_fuel_price: '20000', infant_fuel_price: '0', min_pax_count: '2', max_pax_count: '10', 'depart-0-depart_date': product.departures[0].startDate, 'depart-0-flight_no': 'WE0531', 'depart-0-depart_time': '10:05', 'depart-0-arrive_time': '12:45', 'depart-0-moving_time': '160', 'arrive-0-depart_date': product.departures[0].endDate, 'arrive-0-flight_no': 'WE0532', 'arrive-0-depart_time': '14:05', 'arrive-0-arrive_time': '17:30', 'arrive-0-moving_time': '205' },
     selects: { departport: '1', 'depart-0-airline': '2', 'depart-0-depart_cd': '3', 'depart-0-arrive_cd': '4', 'arrive-0-airline': '2', 'arrive-0-depart_cd': '4', 'arrive-0-arrive_cd': '3' }, selectLabels: { departport: 'Fixture departure', 'depart-0-airline': 'Fixture Air', 'depart-0-depart_cd': 'ICN', 'depart-0-arrive_cd': 'TPE', 'arrive-0-airline': 'Fixture Air', 'arrive-0-depart_cd': 'TPE', 'arrive-0-arrive_cd': 'ICN' }, selectedDates: [product.departures[0].startDate]
   } };
+  if (options.departure === false) delete plan.departure;
   let server, departureServer, review, launcher; const cleanup = [];
   const browser = new ScheduleSessionBrowser({ dataDir: path.join(root, 'erp'), launcher: { async launchPersistentContext(profile, options) {
     const context = await chromium.launchPersistentContext(profile, { ...options, headless: true, args: ['--host-resolver-rules=MAP * ~NOTFOUND'] });
@@ -36,8 +37,8 @@ async function fixture(t, options = {}) {
   launcher = await startProductOnlyLauncher({ plan, dataDir: path.join(root, 'run'), controls: contentControls, identityReader: async () => identity, budgetMode: 'report', browser: { async open() { const page = await browser.ensurePage(); await page.goto(addUrl); return { page, async close() {} }; } }, preflight: async () => ({ identity, baseline: { recordsTotal: 0, rows: [] }, basic: { status: 'fixture', businessWrites: 0 }, schedule: { status: 'fixture' } }), recheckBaseline: async () => ({ recordsTotal: 0, rows: [] }), verifyUploadedImage: async ({ receipt, source }) => ({ tenantId: tenant.companyId, src: receipt.src, sha256: source.sha256 }) });
   const outcome = launcher.completed.then(result => ({ result }), error => ({ error }));
   review = await chromium.launch({ headless: true }); const page = await review.newPage();
-  await page.goto(launcher.url); assert.match(await page.textContent('body'), /행사 1건/);
-  assert.equal(await page.locator('input[name="scope"]').inputValue(), 'basic,display,content,shell,days,season,departure');
+  await page.goto(launcher.url); if (plan.departure) assert.match(await page.textContent('body'), /행사 1건/);
+  assert.equal(await page.locator('input[name="scope"]').inputValue(), `basic,display,content,shell,days,season${plan.departure ? ',departure' : ''}`);
   await page.locator('input[name="company"]').fill(product.company.tenant); await page.locator('input[name="account"]').fill(identity.accountName); await page.locator('button[type="submit"]').click({ noWaitAfter: true });
   const result = await outcome;
   return { ...result, server, departureServer, launcher, root, plan, browser, cleanup };
@@ -89,4 +90,93 @@ test('resume independently verifies saved content then creates only the missing 
     assert.deepEqual(first.server.writes.map(item => item.kind), [...before, 'season', 'departure']);
     assert.equal(first.departureServer.createPosts, 1);
   } finally { await client.close(); }
+});
+
+/** Finishes product+season without an event and hands the run to a runtime as a completed job. */
+async function completedJob(t, options = {}) {
+  const first = await fixture(t, { ...options, departure: false });
+  assert.equal(first.error, undefined, first.error?.stack);
+  const runtime = new ProductImportPlugin({ dataDir: path.join(first.root, 'cards-state'), browser: first.browser, identityReader: async () => ({ companyId: tenant.companyId, identity }), launchOptions: { identityReader: async () => identity, controls: contentControls, verifyUploadedImage: async ({ receipt, source }) => ({ tenantId: tenant.companyId, src: receipt.src, sha256: source.sha256 }) } });
+  first.cleanup.push(() => runtime.close());
+  const { id } = await runtime.source({ text: 'Fixture original product source', seasonMode: 'included' });
+  const job = await runtime.load(id), bound = validateProductOnlyLaunchPlan(first.plan);
+  job.draft = { product: structuredClone(first.plan.product), registration: Object.fromEntries(['basic', 'display', 'content', 'shell', 'season'].map(key => [key, structuredClone(first.plan[key])])) };
+  job.images = bound.source.images; job.status = 'completed';
+  job.result = { finalCheck: 'verified', target: { productId: Number(productId), scheduleId: Number(scheduleId) } };
+  await runtime.save(job);
+  await writeFile(path.join(runtime.directory(id), 'approved-plan.json'), JSON.stringify(bound));
+  await cp(path.join(first.root, 'run'), path.join(runtime.directory(id), 'run'), { recursive: true });
+  const linkCards = async () => {
+    await runtime.dayContentsPrepare({ id, dayContents: { days: [{ day: 1, cards: [{ type: 'place', contents: [{ contentId: '134980' }, { contentId: '134981' }] }] }, { day: 2, cards: [{ type: 'place', title: '시내 관광', contents: [{ contentId: '134982' }] }] }] } });
+    const review = await runtime.dayContentsReview({ id });
+    await runtime.dayContentsRegister({ id, companyId: review.companyId, accountName: review.accountName, planDigest: review.planDigest, delegation: { explicitUserRequest: true, userInstruction: '일정에 관광지 붙이고 행사도 만들어줘' } });
+    await runtime.dayContentsActive?.done;
+    const { dayContents } = await runtime.load(id);
+    assert.equal(dayContents.status, 'completed', JSON.stringify(dayContents.failure));
+  };
+  const addEvent = async () => {
+    const child = await runtime.resume({ id, departure: { create: true, status: '3' } });
+    const review = await runtime.review({ id: child.id }), done = runtime.active.done, client = await chromium.launch({ headless: true });
+    try {
+      const page = await client.newPage(); await page.goto(review.reviewUrl);
+      await page.locator('input[name="company"]').fill(first.plan.product.company.tenant); await page.locator('input[name="account"]').fill(identity.accountName); await page.locator('button[type="submit"]').click({ noWaitAfter: true });
+      await done;
+    } finally { await client.close(); }
+    return { review, job: await runtime.get({ id: child.id }) };
+  };
+  return { first, runtime, id, linkCards, addEvent };
+}
+const kinds = first => first.server.writes.map(item => item.kind);
+
+test('content cards linked before the event are copied into it, and only the event is created', { timeout: 120000 }, async t => {
+  const { first, runtime, id, linkCards, addEvent } = await completedJob(t);
+  await assert.rejects(() => runtime.resume({ id }), /departure만 지정하세요/);
+  await linkCards();
+  const before = kinds(first); assert.deepEqual(before.slice(-3), ['season', 'day-cards', 'day-cards']);
+  const event = await addEvent();
+  assert.deepEqual(event.review.scope, ['departure']);
+  assert.equal(event.job.result?.finalCheck, 'verified', JSON.stringify(event.job.failure));
+  assert.deepEqual(kinds(first), [...before, 'departure']);
+  assert.equal(first.departureServer.createPosts, 1);
+  const copied = first.departureServer.backend.records.get(event.job.result.departure.eventId).copied;
+  assert.deepEqual(copied.contents.map(item => item.contents_id), [134980, 134981, 134982]);
+  await assert.rejects(() => runtime.resume({ id, departure: { create: true, status: '3' } }), /EEXIST/);
+});
+test('an event can be added to a completed product without content cards', { timeout: 120000 }, async t => {
+  const { first, addEvent } = await completedJob(t);
+  const event = await addEvent();
+  assert.equal(event.job.result?.finalCheck, 'verified', JSON.stringify(event.job.failure));
+  assert.equal(first.departureServer.createPosts, 1);
+});
+test('an event whose copied card differs from the product is never reported as verified', { timeout: 120000 }, async t => {
+  const { first, linkCards, addEvent } = await completedJob(t, { copyCards: cards => { if (cards.length) cards[0].contents[1].contentsId = 999; return cards; } });
+  await linkCards();
+  const event = await addEvent();
+  assert.equal(first.departureServer.createPosts, 1);
+  assert.notEqual(event.job.result?.finalCheck, 'verified'); assert.doesNotMatch(event.job.status, /^completed/);
+});
+test('a card changed in ERP after linking blocks the event before any write', { timeout: 120000 }, async t => {
+  const { first, linkCards, addEvent } = await completedJob(t);
+  await linkCards();
+  first.server.state.cards[0].contents[0].contentsId = 999;
+  const event = await addEvent();
+  assert.equal(first.departureServer.createPosts, 0);
+  assert.doesNotMatch(event.job.status, /^completed/);
+});
+test('an unrecorded extra card blocks the event before any write', { timeout: 120000 }, async t => {
+  const { first, linkCards, addEvent } = await completedJob(t);
+  await linkCards();
+  first.server.state.cards.push({ ...structuredClone(first.server.state.cards[0]), id: 5000, step: 9 });
+  const event = await addEvent();
+  assert.equal(first.departureServer.createPosts, 0);
+  assert.doesNotMatch(event.job.status, /^completed/);
+});
+test('unfinished cards block the event without consuming its single continuation', { timeout: 120000 }, async t => {
+  const { runtime, id } = await completedJob(t), departure = { create: true, status: '3' };
+  await runtime.dayContentsPrepare({ id, dayContents: { days: [{ day: 1, cards: [{ type: 'place', contents: [{ contentId: '134980' }] }] }] } });
+  await assert.rejects(() => runtime.resume({ id, departure }), /카드를 먼저 완료/);
+  await assert.rejects(() => runtime.resume({ id, departure: { create: true, status: '9' } }), /카드를 먼저 완료/);
+  const job = await runtime.load(id); delete job.dayContents; await runtime.save(job);
+  await assert.rejects(() => runtime.resume({ id, departure: { create: true, status: '9' } }));
+  assert.equal((await runtime.resume({ id, departure })).status, 'ready-for-review');
 });

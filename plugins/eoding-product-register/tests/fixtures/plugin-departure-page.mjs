@@ -4,8 +4,8 @@ import { productId, scheduleId } from './product-only-page.mjs';
 const esc = value => String(value ?? '').replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;');
 const input = (name, value, type = 'text') => `<input id="id_${name}" name="${name}" type="${type}" value="${esc(value)}">`;
 const select = (name, options) => `<select id="id_${name}" name="${name}">${options.map(([value, label]) => `<option value="${esc(value)}">${esc(label)}</option>`).join('')}</select>`;
-export async function installPluginDepartureFixture(context, state, { corruptFuel = false, duplicate = false } = {}) {
-  const backend = createDeparturePersistence(() => serverDetail(state.product, state.schedule, state.days));
+export async function installPluginDepartureFixture(context, state, { corruptFuel = false, duplicate = false, copyCards = cards => cards } = {}) {
+  const backend = createDeparturePersistence(() => serverDetail(state.product, state.schedule, state.days, copyCards(structuredClone(state.cards ?? []))));
   let createPosts = 0;
   function season() { return state.seasons[0]; }
   function form() {
