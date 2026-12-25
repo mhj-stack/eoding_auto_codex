@@ -4,7 +4,7 @@
 
 ## 언제 쓰나
 
-- 패키지 등록(`product_import_approve`)이 `completed`·`result.finalCheck='verified'`까지 끝난 같은 작업: `productId/scheduleId`를 생략하면 그 작업의 상품·일정표를 쓴다. 시즌·행사까지 요청했다면 그것도 끝난 뒤에 붙인다.
+- 패키지 등록(`product_import_approve`)이 `completed`·`result.finalCheck='verified'`까지 끝난 같은 작업: `productId/scheduleId`를 생략하면 그 작업의 상품·일정표를 쓴다. 시즌까지 끝난 뒤, **행사를 만들기 전에** 붙인다. 행사는 만들 때 일정을 복사해 가므로 나중에 붙인 카드는 행사에 들어가지 않는다. 카드가 `completed`이면 `product_import_resume({id,departure:{create:true,status}})`로 행사를 만든다.
 - 이미 저장된 패키지 상품의 일정표: `productId`와 `scheduleId`를 지정한다. 일정표 번호는 상품 일정 탭 목록의 일정표다(`/tour/master_product_schedule/<scheduleId>/detail/`).
 
 ## 순서
