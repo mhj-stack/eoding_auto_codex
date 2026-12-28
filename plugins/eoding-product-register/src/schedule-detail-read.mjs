@@ -64,6 +64,35 @@ function normalizeTreeRow(row, index, days) {
     description: text(row.description, `description at row ${index + 1}`, { nullable: true })
   };
 }
+/**
+ * Canonical JSON of the contents linked to schedule rows. ERP assigns new detail_id and origin_id
+ * values whenever a schedule is copied into an event, so each link is bound to its row's
+ * day/step/type instead and every other field is kept. A schedule without contents is still `[]`.
+ */
+export function canonicalScheduleContents(contents, tree) {
+  if (!Array.isArray(contents)) fail('Invalid schedule contents');
+  const rows = new Map(tree.map(row => [row.id, row]));
+  const links = contents.map((content, index) => {
+    if (!content || typeof content !== 'object' || Array.isArray(content)) fail(`Invalid schedule content ${index + 1}`);
+    const { detail_id: detailId, origin_id: _originId, ...rest } = content;
+    const row = rows.get(String(detailId));
+    if (!row) fail(`Schedule content ${index + 1} is not linked to a schedule row`);
+    return { day: row.day, step: row.step, typeId: row.typeId, content: rest };
+  });
+  return stableJson(links.sort((a, b) => a.day - b.day || a.step - b.step || a.typeId - b.typeId || Number(stableJson(a) > stableJson(b)) - Number(stableJson(a) < stableJson(b))));
+}
+/** Drops exactly the given verified content cards from a detail payload; fails when any of them changed. */
+function withoutCards(payload, cards) {
+  const removed = new Set();
+  for (const card of cards) {
+    const detailId = canonicalId(card.detailId, 'content card row ID');
+    const row = payload.schedule_tree.find(item => String(item.id) === detailId);
+    const linked = payload.contents.filter(item => String(item.detail_id) === detailId).sort((a, b) => a.detail_sort - b.detail_sort).map(item => String(item.contents_id));
+    if (removed.has(detailId) || !row || row.day !== card.day || row.type_id !== card.typeId || !same(linked, card.contentIds)) fail(`Saved content card ${detailId} changed`);
+    removed.add(detailId);
+  }
+  return { ...payload, schedule_tree: payload.schedule_tree.filter(row => !removed.has(String(row.id))), contents: payload.contents.filter(item => !removed.has(String(item.detail_id))) };
+}
 function normalizePayload(payload, productId, scheduleId) {
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) fail('Malformed schedule detail response');
   const schedule = payload.schedule;
@@ -87,14 +116,17 @@ function normalizePayload(payload, productId, scheduleId) {
     ids.add(normalized.id);
     return normalized;
   });
-  const contentsJson = stableJson(payload.contents);
+  const contentsJson = canonicalScheduleContents(payload.contents, tree);
   const imagesJson = stableJson(payload.images);
   if (contentsJson.length + imagesJson.length > MAX_RESPONSE_BYTES) fail('Schedule detail auxiliary data too large');
   return { productId, scheduleId, schedule: { id, productId: product, title: schedule.title, days, nights, code: schedule.code, visitRoute, scheduleMeeting, meetingRemark, useFlag: schedule.use_flag, sort: schedule.sort }, tree, contentsJson, imagesJson };
 }
 
-/** Read the authoritative JSON detail snapshot for the current authenticated product page. */
-export async function readScheduleDetail(page, { productId: rawProductId, scheduleId: rawScheduleId } = {}) {
+/**
+ * Read the authoritative JSON detail snapshot for the current authenticated product page.
+ * `excludeCards` verifies those saved content cards and leaves them out of the returned snapshot.
+ */
+export async function readScheduleDetail(page, { productId: rawProductId, scheduleId: rawScheduleId, excludeCards = [] } = {}) {
   const productId = canonicalId(rawProductId, 'product ID');
   const scheduleId = canonicalId(rawScheduleId, 'schedule ID');
   const origin = exactProductPage(page, productId);
@@ -117,7 +149,8 @@ export async function readScheduleDetail(page, { productId: rawProductId, schedu
     }, { target, timeout: TIMEOUT_MS, maximum: MAX_RESPONSE_BYTES });
   } catch { fail('Schedule detail GET failed'); }
   if (!response || response.failure) fail(response?.failure ?? 'Malformed schedule detail response');
-  const normalized = normalizePayload(response.payload, productId, scheduleId);
+  let normalized = normalizePayload(response.payload, productId, scheduleId);
+  if (excludeCards.length) normalized = normalizePayload(withoutCards(response.payload, excludeCards), productId, scheduleId);
   if (exactProductPage(page, productId) !== origin) fail('Schedule detail origin changed during read');
   const digest = async value => {
     const bytes = new TextEncoder().encode(value);

@@ -2,13 +2,13 @@ import { isDeepStrictEqual as same } from 'node:util';
 import { createProductOnlyApprovalBinding } from './product-only-execution.mjs';
 const fail = message => { throw new Error(`이어하기 차단: ${message}`); };
 
-function originalRun(plan, events) {
+function originalRun(plan, events, { completed = false } = {}) {
   if (!same(plan?.approvalBinding, createProductOnlyApprovalBinding(plan)) || plan.seasonMode === 'excluded') fail('원래 계획과 승인 범위가 다릅니다.');
   if (!Array.isArray(events) || !events.length) fail('원래 저장 장부가 없습니다.');
   const claims = events.filter(row => row.kind === 'approval-claim');
   const approvals = events.filter(row => row.kind === 'human-approval');
   if (claims.length !== 1 || approvals.length !== 1 || claims[0].claim?.planDigest !== plan.approvalBinding.planDigest || claims[0].claim?.scopeDigest !== plan.approvalBinding.scopeDigest || approvals[0].approval?.planDigest !== plan.approvalBinding.planDigest || approvals[0].approval?.scopeDigest !== plan.approvalBinding.scopeDigest) fail('원래 승인과 실행 기록을 확인할 수 없습니다.');
-  if (events.some(row => row.kind === 'completed')) fail('이미 완료된 작업입니다.');
+  if (!completed && events.some(row => row.kind === 'completed')) fail('이미 완료된 작업입니다.');
   const evidence = events.filter(row => row.kind === 'coordinator-evidence').map(row => row.value);
   const content = ['basic', 'media', 'shell', ...plan.itinerary.map(day => `day:${day.day}`)];
   const prepared = phase => {
@@ -26,6 +26,12 @@ function seed({ evidence, content, prepared }, verifiedPhases, extra = {}) {
   const [basic, media, shell, ...days] = receipts.slice(0, content.length).map(row => row.receipt);
   const checkpoint = { basic, media, shell, days, shellBefore: prepared('shell').before, dayPrepared: days.map(day => prepared(`day:${day.day}`)), ...extra };
   return { results: receipts, checkpoint, targets: { mode: 'NEW', productId: basic.productId, masterCode: basic.masterCode, scheduleId: shell.scheduleId } };
+}
+
+function savedSeason(result) {
+  const season = result.results.at(-1).receipt;
+  if (season?.kind !== 'season-save-receipt-v1' || season.target?.productId !== String(result.targets.productId) || !/^[1-9]\d*$/.test(String(season.seasonId))) fail('저장 확인된 시즌 영수증이 없습니다.');
+  return { seasonId: String(season.seasonId), receipt: structuredClone(season) };
 }
 
 /** Narrow recovery boundary: all content saved, season never authorized. Unknown writes never replay. */
@@ -50,14 +56,29 @@ export function departureResumeCheckpoint(plan, events) {
   const result = seed(run, [...run.content, 'season']);
   const starts = run.evidence.filter(row => row.status === 'before-write').map(row => row.phase);
   if (!same(starts, [...run.content, 'season', 'departure']) || run.evidence.at(-1)?.status !== 'unknown-save-outcome' || run.evidence.at(-1)?.phase !== 'departure') fail('행사 준비 중 중단된 기록만 지원합니다.');
-  const season = result.results.at(-1).receipt;
-  if (season?.kind !== 'season-save-receipt-v1' || season.target?.productId !== String(result.targets.productId) || !/^[1-9]\d*$/.test(String(season.seasonId))) fail('저장 확인된 시즌 영수증이 없습니다.');
-  result.checkpoint.season = { seasonId: String(season.seasonId), receipt: structuredClone(season) };
+  result.checkpoint.season = savedSeason(result);
   return { ...result, remaining: ['departure'] };
 }
 
-/** Pick the single supported recovery boundary for an interrupted run. */
-export function resumeCheckpoint(plan, events) {
+/**
+ * Event for a finished product: content and season completed with a verified final check, and no event
+ * was requested. ERP copies the itinerary into an event when it is created, so day content cards must be
+ * linked between that run and this one. `dayCards` are their verified receipts.
+ */
+export function completedSeasonCheckpoint(plan, events, { dayCards = [] } = {}) {
+  if (plan?.departure?.create === true) fail('행사까지 이미 완료된 작업입니다.');
+  const run = originalRun(plan, events, { completed: true }), completed = events.filter(row => row.kind === 'completed');
+  if (completed.length !== 1 || completed[0].result?.finalCheck?.status !== 'verified') fail('독립 재조회까지 완료된 작업이 아닙니다.');
+  if (events.some(row => row.event?.phase === 'departure')) fail('행사 쓰기 기록이 있습니다. 먼저 독립 재조회가 필요합니다.');
+  const result = seed(run, [...run.content, 'season']);
+  result.checkpoint.season = savedSeason(result);
+  result.checkpoint.dayCards = structuredClone(dayCards);
+  return { ...result, remaining: ['departure'] };
+}
+
+/** Pick the single supported boundary: an interrupted run, or a completed product that still needs its event. */
+export function resumeCheckpoint(plan, events, options) {
+  if (Array.isArray(events) && events.some(row => row.kind === 'completed')) return completedSeasonCheckpoint(plan, events, options);
   const last = (Array.isArray(events) ? events : []).filter(row => row.kind === 'coordinator-evidence').at(-1)?.value?.phase;
   return last === 'departure' ? departureResumeCheckpoint(plan, events) : seasonResumeCheckpoint(plan, events);
 }

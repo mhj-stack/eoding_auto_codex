@@ -1,12 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { flightPreflight, flightMinutes, workflowTiming, changeWait, sourceQuality } from '../src/plugin-workflow.mjs';
+import { flightPreflight, searchQueryPreflight, flightMinutes, workflowTiming, changeWait, sourceQuality } from '../src/plugin-workflow.mjs';
 import { createProductOnlyApprovalBinding, ProductOnlyExecutionCoordinator } from '../src/product-only-execution.mjs';
 import { departurePreflight, departureExpected, assertDepartureForm } from '../src/plugin-departure.mjs';
 import { seasonResumeCheckpoint, departureResumeCheckpoint, resumeCheckpoint } from '../src/plugin-resume.mjs';
 import { scopeFor } from '../src/product-only-review.mjs';
 
-const season = () => ({ fields: { 'depart-0-depart_date': '2026-11-01', 'depart-0-depart_time': '10:05', 'depart-0-arrive_time': '12:45', 'depart-0-moving_time': '160', 'arrive-0-depart_date': '2026-11-04', 'arrive-0-depart_time': '14:05', 'arrive-0-arrive_time': '17:30', 'arrive-0-moving_time': '205', currency_code: 'KRW', adult_base_price: '1078600', child_base_price: '1078600', infant_base_price: '107860', adult_fuel_price: '120400', child_fuel_price: '120400', infant_fuel_price: '0', min_pax_count: '10', max_pax_count: '10' }, selects: { departport: '1' }, selectedDates: ['2026-11-01'] });
+const season = () => ({ selectQueries: { 'depart-0-airline': 'A', 'depart-0-depart_cd': 'B', 'depart-0-arrive_cd': 'C', 'arrive-0-airline': 'A', 'arrive-0-depart_cd': 'C', 'arrive-0-arrive_cd': 'B' }, fields: { 'depart-0-depart_date': '2026-11-01', 'depart-0-depart_time': '10:05', 'depart-0-arrive_time': '12:45', 'depart-0-moving_time': '160', 'arrive-0-depart_date': '2026-11-04', 'arrive-0-depart_time': '14:05', 'arrive-0-arrive_time': '17:30', 'arrive-0-moving_time': '205', currency_code: 'KRW', adult_base_price: '1078600', child_base_price: '1078600', infant_base_price: '107860', adult_fuel_price: '120400', child_fuel_price: '120400', infant_fuel_price: '0', min_pax_count: '10', max_pax_count: '10' }, selects: { departport: '1' }, selectedDates: ['2026-11-01'] });
 test('flight duration: observed round trip, timezone difference, date rollover and ambiguous local times', () => {
   assert.equal(flightMinutes('2026-11-01T10:05+09:00', '2026-11-01T12:45+09:00'), 160);
   assert.equal(flightMinutes('2026-11-04T14:05+09:00', '2026-11-04T17:30+09:00'), 205);
@@ -21,6 +21,14 @@ test('flight preflight catches both missing durations and understands native pre
   assert.equal(flightPreflight(value, departure).filter(item => item.field.endsWith('moving_time')).length, 2);
   const overnight = season(); overnight.fields['arrive-0-depart_date'] = '2026-11-05'; overnight.selects['arrive-0-next_day'] = '3';
   assert.deepEqual(flightPreflight(overnight, departure), []);
+});
+test('a missing airline or airport search query is reported before anything is saved', () => {
+  const value = season(); delete value.selectQueries['arrive-0-airline']; value.selectQueries['depart-0-depart_cd'] = ' ';
+  assert.deepEqual(searchQueryPreflight(value).map(item => item.field), ['season.selectQueries.depart-0-depart_cd', 'season.selectQueries.arrive-0-airline']);
+  delete value.selectQueries;
+  assert.equal(searchQueryPreflight(value).length, 6);
+  assert.deepEqual(searchQueryPreflight(season()), []);
+  assert.deepEqual(flightPreflight(value), []);
 });
 test('20-minute target includes user waits, deduplicates active wait, and freezes at final readback', () => {
   const job = { startedAt: new Date(1000).toISOString() };

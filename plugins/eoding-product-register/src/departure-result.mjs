@@ -1,5 +1,6 @@
 import { assertDepartureEntries } from './departure-contract.mjs';
 import { assertDeparturePrice } from './departure-read.mjs';
+import { canonicalScheduleContents } from './schedule-detail-read.mjs';
 import { createHash } from 'node:crypto';
 
 export const UNKNOWN_SAVE_OUTCOME = 'UNKNOWN_SAVE_OUTCOME';
@@ -202,7 +203,7 @@ function assertCopiedSchedule(event, source) {
     return normalized;
   });
   compareRows(source.tree, copiedRows);
-  const contents = stableJson(parsedJson(copied.schedule_contents_json));
+  const contents = canonicalScheduleContents(parsedJson(copied.schedule_contents_json), copiedRows);
   const images = stableJson(parsedJson(copied.schedule_image_json));
   // A new copy ID is never treated as a master-ID assertion.
   if (contents.length > MAX_JSON_BYTES || images.length > MAX_JSON_BYTES) fail();

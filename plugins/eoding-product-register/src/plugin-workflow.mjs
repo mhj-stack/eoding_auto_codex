@@ -29,6 +29,13 @@ export function flightPreflight(season, departure) {
   return questions;
 }
 
+/** Only for a season still to be saved: without a query the ERP search box cannot be used and the run would stop after the product is saved. */
+export function searchQueryPreflight(season) {
+  return ['depart', 'arrive'].flatMap(direction => ['airline', 'depart_cd', 'arrive_cd'].map(key => `${direction}-0-${key}`))
+    .filter(name => typeof season?.selectQueries?.[name] !== 'string' || !season.selectQueries[name].trim())
+    .map(name => ({ field: `season.selectQueries.${name}`, message: '항공사·공항을 ERP에서 찾을 검색어가 필요합니다. 조회(product_import_lookups)에 사용한 query를 그대로 넣으세요.' }));
+}
+
 /** Requires explicit timezone offsets: local clock subtraction alone is not a duration. */
 export function flightMinutes(departureAt, arrivalAt) {
   const stamp = /^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d(?::00)?(?:Z|[+-](?:0\d|1[0-4]):[0-5]\d)$/;

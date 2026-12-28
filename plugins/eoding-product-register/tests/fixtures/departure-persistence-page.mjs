@@ -26,13 +26,14 @@ export function createDeparturePersistence(sourceDetail){
   return Object.entries(obj).map(([name,value])=>field('id_'+name,value,name)).join('')+'<input id="id_payment_deposit_infant" name="payment_deposit_infant" type="checkbox" value="on">';
  }
  function reservationPage(id){return field('product_id',id)+'<table id="reservation_table"><tbody id="reservation_list_tbody"><tr id="reservation_empty"><td>등록된 예약이 없습니다.</td></tr></tbody></table>'+['max_pax_count_in_list','res_pax_cnt_in_list','res_cancel_pax_cnt_in_list','real_res_cnt_in_list','adult_cnt_in_list','child_cnt_in_list','infant_cnt_in_list','man_res_cnt_in_list','female_res_cnt_in_list'].map(name=>`<span id="${name}">${name.startsWith('man_')||name.startsWith('female_')?'0명 (0%)':/^(adult|child|infant)/.test(name)?'0':''}</span>`).join('');}
- function copiedPage(id){const s=sourceDetail();return field('selected_schedule_id',String(8200+Number(id)-60000))+field('id_night',s.schedule.night)+field('id_day',s.schedule.day)+field('id_schedule_name',s.schedule.title)+`<textarea id="schedule_tree_json">${esc(JSON.stringify(s.schedule_tree.map((row,index)=>({...row,id:990000+Number(id)+index}))))}</textarea><textarea id="schedule_contents_json">${esc(JSON.stringify(s.contents))}</textarea><textarea id="schedule_image_json">${esc(JSON.stringify(s.images))}</textarea>`;}
+ // Like the live ERP, an event keeps a copy of the itinerary from its creation, with new row IDs.
+ function copiedPage(id){const s=records.get(id).copied??sourceDetail(),rowIds=new Map(s.schedule_tree.map((row,index)=>[row.id,990000+Number(id)+index]));return field('selected_schedule_id',String(8200+Number(id)-60000))+field('id_night',s.schedule.night)+field('id_day',s.schedule.day)+field('id_schedule_name',s.schedule.title)+`<textarea id="schedule_tree_json">${esc(JSON.stringify(s.schedule_tree.map((row,index)=>({...row,id:990000+Number(id)+index}))))}</textarea><textarea id="schedule_contents_json">${esc(JSON.stringify(s.contents.map((row,index)=>({...row,detail_id:rowIds.get(row.detail_id),origin_id:770000+index}))))}</textarea><textarea id="schedule_image_json">${esc(JSON.stringify(s.images))}</textarea>`;}
  async function route(requestRoute){
   const req=requestRoute.request(),u=new URL(req.url());requests.push({method:req.method(),path:u.pathname});
   const html=body=>requestRoute.fulfill({contentType:'text/html; charset=utf-8',body});
   if(req.method()==='POST'&&u.pathname==='/tour/master_product/812345/create_product/'){
    const body=req.postData();const pairs=[...body.matchAll(/name="([^"]+)"\r\n\r\n([\s\S]*?)\r\n--/g)].map(([,k,v])=>[k,v]);
-   const id=String(60001+records.size);records.set(id,{fields:Object.fromEntries(pairs),pairs});await requestRoute.fulfill({status:201,json:{accepted:true}});return true;
+   const id=String(60001+records.size);records.set(id,{fields:Object.fromEntries(pairs),pairs,copied:structuredClone(sourceDetail())});await requestRoute.fulfill({status:201,json:{accepted:true}});return true;
   }
   if(req.method()!=='GET')return false;
   if(u.pathname==='/tour/product/'){
