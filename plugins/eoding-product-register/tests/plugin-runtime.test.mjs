@@ -83,3 +83,15 @@ test('source supplement retains the original descriptor, binds new evidence, and
   assert.equal(next.source.supplements[0].untrusted, true);
   await assert.rejects(() => f.runtime.supplement({ id: original.id, url: 'https://example.com/product/2', text: 'wrong', sections: ['detail'] }), /같은 상품/);
 });
+
+test('prepare asks for missing airline and airport queries before saving, but an event-only continuation does not', async t => {
+  const f = await fixture(t), job = await f.runtime.source({ text: 'Synthetic season source', seasonMode: 'included' });
+  const image = await f.runtime.image({ id: job.id, filePath: f.imagePath, alt: 'Source image' });
+  const season = { fields: {}, selects: {}, selectLabels: {}, selectedDates: [] };
+  const result = await f.runtime.prepare({ id: job.id, product: normalized(job), registration: { ...registration(image), season } });
+  const missing = value => value.questions.filter(item => item.field.startsWith('season.selectQueries.')).length;
+  assert.equal(result.status, 'needs-input'); assert.equal(missing(result.validation), 6);
+  const saved = await f.runtime.load(job.id);
+  assert.equal(missing(f.runtime.validate({ ...saved, resumeFrom: { remaining: ['season'] } })), 6);
+  assert.equal(missing(f.runtime.validate({ ...saved, resumeFrom: { remaining: ['departure'] } })), 0);
+});

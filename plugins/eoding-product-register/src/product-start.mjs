@@ -1,5 +1,5 @@
 import { ALLOWED_ORIGIN, ERP_URL } from './browser.mjs';
-import { readBasicForm } from './basic-form.mjs';
+import { readBasicForm, waitForNewFormReady } from './basic-form.mjs';
 
 const ADD_PATH = '/tour/master_product/add/';
 const TIMEOUT = 10_000;
@@ -105,6 +105,7 @@ export async function openProductCreationForm(page, product, { beforeOpen } = {}
   await current.link.click({ timeout: TIMEOUT });
   await page.waitForURL(url => url.origin === ALLOWED_ORIGIN && url.pathname === ADD_PATH, { timeout: TIMEOUT });
   await page.locator(product.includesFlight ? '#id_1-title' : '#id_2-title').waitFor({ state: 'visible', timeout: TIMEOUT });
+  await waitForNewFormReady(page);
   const initial = await readBasicForm(page);
   await assertInitialNewForm(page, initial, expected, state.selected.currency === null);
   return { status: 'new-form-opened', url: page.url(), settings: { ...state.selected, currency: expected.currency }, state: initial };

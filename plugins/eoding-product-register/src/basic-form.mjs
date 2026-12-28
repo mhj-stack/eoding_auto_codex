@@ -119,7 +119,8 @@ function assertNew(state) {
   if (!state.documentTitle.includes('상품추가')) fail('Not the 상품추가 page');
   for (const key of ['title', 'masterCode', 'masterURL']) if (state[key] !== '') fail('Not a blank unsaved form: ' + key);
   assertControls(state);
-  if (!['1', '2'].includes(state.status)) fail('Unexpected public/sales status');
+  // The ERP add form may start on the blank placeholder; filling always selects and verifies 비공개.
+  if (!['', '1', '2'].includes(state.status)) fail('Unexpected public/sales status');
 }
 function assertControls(state) {
   for (const key of ['title', 'priority', 'status', 'masterCode', 'masterURL', 'cutoffDays', 'cityLabel', 'managerLabel']) if (state[key] === null || state[key] === undefined) fail('Missing control: ' + key);
@@ -160,9 +161,20 @@ async function chooseSelect2(page, key, label, prefix='2') {
   if (selected[key + 'Label'] !== label) fail('Selection did not stick: ' + key);
 }
 
+/** The add page resets its fields while its scripts and default-manager request finish; wait until both have been idle. */
+export async function waitForNewFormReady(page) {
+  await page.waitForFunction(() => {
+    const idle = document.readyState === 'complete' && !(window.jQuery?.active > 0);
+    if (!idle) { delete window.__eodingFormIdleSince; return false; }
+    window.__eodingFormIdleSince ??= performance.now();
+    return performance.now() - window.__eodingFormIdleSince >= 300;
+  }, undefined, { timeout: 20_000, polling: 50 });
+}
+
 /** Fill only a blank add form. Never submits or alters defaults/immutable settings. */
 export async function fillNewBasic(page, product, options) {
   const settings = validateInputs(product, options);
+  await waitForNewFormReady(page);
   const before = await readBasicForm(page);
   assertNew(before);
   if (!same(before.settings, settings)) fail('Immutable settings do not match product');
@@ -182,7 +194,9 @@ export async function fillNewBasic(page, product, options) {
   const after = await readBasicForm(page);
   assertControls(after);
   if (after.url !== before.url || after.documentTitle !== before.documentTitle || after.masterCode !== '' || after.masterURL !== '') fail('Unexpected navigation or saved record while filling');
-  if (after.title !== product.title || after.status !== '2' || after.priority !== String(options.priority) || after.cutoffDays !== String(options.cutoffDays) || after.cityLabel !== options.cityLabel || after.managerLabel !== options.managerLabel) fail('Filled values were not accepted');
+  const wanted = { title: product.title, status: '2', priority: String(options.priority), cutoffDays: String(options.cutoffDays), cityLabel: options.cityLabel, managerLabel: options.managerLabel };
+  const rejected = Object.keys(wanted).filter(key => after[key] !== wanted[key]);
+  if (rejected.length) fail('Filled values were not accepted: ' + rejected.join(', '));
   for (const key of ['settings', 'settingsDisabled', 'defaults']) if (!same(after[key], before[key])) fail('Unrequested fields changed: ' + key);
   return after;
 }

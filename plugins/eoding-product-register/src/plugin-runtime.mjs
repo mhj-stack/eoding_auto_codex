@@ -13,7 +13,7 @@ import { readProductOnlyIdentity, startProductOnlyLauncher, validateProductOnlyL
 import { createProductOnlyAdapters } from './product-only-adapters.mjs';
 import { readPublicImage, imageMime } from './plugin-image.mjs';
 import { chromium } from 'playwright';
-import { flightPreflight, sourceQuality, workflowTiming, changeWait } from './plugin-workflow.mjs';
+import { flightPreflight, searchQueryPreflight, sourceQuality, workflowTiming, changeWait } from './plugin-workflow.mjs';
 import { scopeFor } from './product-only-review.mjs';
 import { resumeCheckpoint } from './plugin-resume.mjs';
 import { erpLookup, LOOKUP_KINDS } from './erp-lookup.mjs';
@@ -235,6 +235,7 @@ export class ProductImportPlugin {
     const source = validateProductImport({ product: job.draft.product, seasonMode: job.seasonMode });
     questions.push(...source.errors.map(error => ({ field: error.field, message: error.message })));
     if (job.seasonMode === 'included') questions.push(...flightPreflight(job.draft.registration.season, job.draft.product.departures?.find(item => item.startDate === job.draft.registration.season?.selectedDates?.[0])));
+    if (job.seasonMode === 'included' && (!job.resumeFrom || job.resumeFrom.remaining?.[0] === 'season')) questions.push(...searchQueryPreflight(job.draft.registration.season));
     try {
       const plan = this.assemble(job);
       const adapters = createProductOnlyAdapters({ plan, identity: forbidden, authorizeWrite: forbidden, record: forbidden, loadImage: forbidden, verifyUploadedImage: forbidden });
