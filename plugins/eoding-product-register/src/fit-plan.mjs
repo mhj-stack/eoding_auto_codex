@@ -171,14 +171,14 @@ export function planImageIds(plan) {
   return [...new Set([...plan.images.main, ...plan.images.detail, ...plan.places.flatMap(p => p.images), ...plan.reference.flatMap(b => b.elements.flatMap(e => e.images ?? []))])];
 }
 
-const row = ({ text: detail, emphasis }) => ({ detail, font_color: emphasis ? '1' : '0', bold_flag: emphasis ? '1' : '0' });
+const row = ({ text: detail, emphasis, bold = emphasis, color = emphasis ? '1' : '0' }) => ({ detail, font_color: color, bold_flag: bold ? '1' : '0' });
 /** Native FIT reference payload (type 15 direct-input blocks); erpImage maps job image IDs to ERP IDs. */
 export function referencePayload(reference, erpImage) {
   return reference.map((block, sort) => {
     let group = 0;
     const imageGroup = [];
     const elements = block.elements.map(element => {
-      if (element.heading) return { type: 3, contents: element.heading };
+      if (element.heading !== undefined) return { type: 3, contents: element.heading };
       if (element.images) {
         group += 1;
         imageGroup.push({ group_id: group, image_list: element.images.map(id => ({ image_id: erpImage(id), image_url: '' })) });

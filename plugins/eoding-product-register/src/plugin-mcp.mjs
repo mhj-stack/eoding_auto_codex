@@ -13,7 +13,7 @@ const dataDir = process.env.EODING_DATA_DIR || process.env.PLUGIN_DATA || path.j
 const python = path.join(dataDir, 'python', process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python');
 if (!process.env.EODING_PYTHON && existsSync(python)) process.env.EODING_PYTHON = python;
 const runtime = new ProductImportPlugin({ dataDir, inputDir: process.env.EODING_INPUT_DIR });
-const server = new McpServer({ name: 'eoding-product-register', version: '0.6.3' });
+const server = new McpServer({ name: 'eoding-product-register', version: '0.6.4' });
 const id = z.string().uuid();
 const object = z.record(z.unknown());
 const readonly = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
@@ -25,7 +25,7 @@ const safe = fn => async args => {
 };
 const register = (name, description, inputSchema, annotations, handler) => server.registerTool(name, { description, inputSchema, annotations }, safe(handler));
 register('product_import_capabilities', 'Read plugin scope, installation paths and the source → prepare → authorized review → result workflow.', {}, readonly, async () => ({
-  version: '0.6.3', transport: 'stdio', requiresLlmApiKey: false,
+  version: '0.6.4', transport: 'stdio', requiresLlmApiKey: false,
   scope: ['new-private-basic', 'display-images', 'detail-reference-content', 'schedule', 'all-days-meals', 'optional-season-prices-flight', 'optional-single-departure', 'fit-private-product-options-sales-contents', 'erp-contents-place-meal-shopping-optionaltour-meeting', 'package-day-content-cards', 'product-extra-options'],
   excluded: ['existing-product-overwrite', 'multiple-events', 'hotel-assignment', 'publish', 'sales-channel'],
   requiresUserAuthorization: true, approvalModes: ['human-form', 'explicit-user-delegation'], liveEndToEndVerified: false,
@@ -53,8 +53,10 @@ register('product_import_source', 'Collect a public URL, every worksheet of an x
 register('product_import_image', 'Collect one source image from a public URL or EODING_INPUT_DIR. Returns an image ID and byte evidence. Keep display/detail roles separate. No ERP upload occurs.', {
   id, url: z.string().url().optional(), filePath: z.string().optional(), alt: z.string().min(1).max(1000)
 }, { ...local, openWorldHint: true }, args => runtime.image(args));
-register('product_import_prepare', 'Validate and persist an AI-authored draft. Returns grouped missing questions. Use the exact sourceDescriptor from the job; identity, hashes, paths and itinerary mappings are generated internally. Missing source photos, gallery images, the one-line description or a much shortened detail text are returned as questions: fix them. Only when the source really lacks them use omissions:[{item:"photos"|"gallery"|"detail",reason}] and tell the user. Never saves ERP.', {
+register('product_import_prepare', 'Validate and persist an AI-authored draft. Returns grouped missing questions. Use the exact sourceDescriptor from the job; identity, hashes, paths and itinerary mappings are generated internally. Missing source photos, gallery images, the one-line description or a much shortened detail text are returned as questions: fix them. Classify every source section in sourceSections:[{title,target,reason?}] before writing; the product-point section, photo placement and guide statement are checked against the source. Leave near-duplicate or unrelated photos out with excludeImages:[{id,reason}]. Only when the source really lacks them use omissions:[{item:"photos"|"gallery"|"detail"|"sections"|"point"|"layout"|"guide",reason}] and tell the user. Relay validation.notices to the user. Never saves ERP.', {
   id, product: object, registration: object,
+  sourceSections: z.array(z.object({ title: z.string(), target: z.string(), reason: z.string().optional() }).strict()).max(60).optional(),
+  excludeImages: z.array(z.object({ id: z.string(), reason: z.string().min(5).max(300) }).strict()).max(20).optional(),
   omissions: z.array(z.object({ item: z.string(), reason: z.string().min(5).max(300) }).strict()).max(60).optional()
 }, local, args => runtime.prepare(args));
 register('product_import_images', 'Collect 1-20 approved public or local images in one call, with at most four concurrent reads. Deduplicates by bytes and shrinks photos over 2MB. Unreadable photos are returned in failed while the others are kept. After a package is saved, new photos are kept for its content cards only. Never uploads to ERP.', {

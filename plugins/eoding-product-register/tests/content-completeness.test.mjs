@@ -24,11 +24,11 @@ test('photo candidates ignore icons, logos, reviews, linked products and duplica
 
 test('package stops when photos, gallery, one-line or detail text are dropped', () => {
   const full = source(Array.from({ length: 24 }, (_, n) => photo(n)), '나'.repeat(4000));
-  assert.deepEqual(packageCompleteness({ source: full, images: collected(10), registration: registration() }), []);
+  assert.deepEqual(packageCompleteness({ source: full, images: collected(10), registration: registration(), omissions: validateOmissions([{ item: 'sections', reason: '나눌 섹션이 없는 원문' }]) }), []);
   const bad = packageCompleteness({ source: full, images: collected(1), registration: { display: { fields: { badge1: 'x' }, images: [] }, content: { elements: [{ type: '1', text: '짧음' }] } } });
-  assert.deepEqual(bad.map(item => item.field), ['images', 'registration.display.fields.short_description', 'registration.display.images', 'registration.content.elements']);
+  assert.deepEqual(bad.map(item => item.field), ['images', 'registration.display.fields.short_description', 'registration.display.images', 'registration.content.elements', 'sourceSections']);
   assert.match(bad[0].message, /24장 있는데 1장만/); assert.ok(!bad[0].message.includes('사진 0 ')); assert.match(bad[0].message, /사진 1 /);
-  const omissions = validateOmissions(['photos', 'gallery', 'detail'].map(item => ({ item, reason: '원문 사진이 모두 광고입니다' })));
+  const omissions = validateOmissions(['photos', 'gallery', 'detail', 'sections'].map(item => ({ item, reason: '원문 사진이 모두 광고입니다' })));
   assert.deepEqual(packageCompleteness({ source: full, images: collected(1), registration: { display: { fields: { short_description: 'x' }, images: [] } }, omissions }), []);
   // Every photo was tried; duplicates or unreadable ones must not block forever.
   const few = source([photo(0), photo(1), photo(2)]), one = registration({ display: { fields: { short_description: 'x' }, images: [{}] } });

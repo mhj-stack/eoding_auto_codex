@@ -13,7 +13,7 @@ import { readProductOnlyIdentity, startProductOnlyLauncher, validateProductOnlyL
 import { createProductOnlyAdapters } from './product-only-adapters.mjs';
 import { readPublicImage, imageMime, shrinkImage, LIMIT, SOURCE_LIMIT } from './plugin-image.mjs';
 import { chromium } from 'playwright';
-import { validateOmissions, packageCompleteness, contentPhotoQuestions, fitCompleteness } from './content-completeness.mjs';
+import { validateOmissions, validateSourceSections, validateExcludeImages, packageCompleteness, packageNotices, contentPhotoQuestions, fitCompleteness } from './content-completeness.mjs';
 import { flightPreflight, searchQueryPreflight, sourceQuality, workflowTiming, changeWait } from './plugin-workflow.mjs';
 import { scopeFor } from './product-only-review.mjs';
 import { resumeCheckpoint } from './plugin-resume.mjs';
@@ -37,6 +37,20 @@ const cardImages = job => [...job.images, ...(job.contentImages ?? [])];
 const failQuestions = questions => { if (questions.length) fail(questions.map(question => question.message).join('\n')); };
 const editable = { has: (status, job) => editableStatuses.has(status) || (job !== undefined && retryableReview(job)) };
 const forbidden = () => fail('검증 단계에서는 저장할 수 없습니다.');
+/** Author decisions shown on the review and bound to the plan digest; absent for jobs without them. */
+const analysisOf = job => {
+  const alt = id => job.images.find(image => image.id === id).alt;
+  const analysis = { sourceSections: copy(job.sourceSections ?? []), excludeImages: (job.excludeImages ?? []).map(entry => ({ ...entry, alt: alt(entry.id) })), omissions: copy(job.omissions ?? []) };
+  return Object.values(analysis).some(list => list.length) ? { analysis } : {};
+};
+function assertExcludedUnused(job, registration, excluded) {
+  const used = [['대표/갤러리(display.images)', (registration.display?.images ?? []).map(image => image?.sourceImageId)], ['상세설명(content.elements)', (registration.content?.elements ?? []).flatMap(element => element?.images ?? [])], ['content.galleryOnly', registration.content?.galleryOnly ?? []], ['콘텐츠 카드', [...(job.contents?.items ?? []), ...(job.dayContents?.plan?.contents ?? [])].flatMap(item => item.images ?? [])]];
+  for (const { id } of excluded) for (const [where, ids] of used) if (ids.includes(id)) fail(`excludeImages의 ${id}를 ${where}에서도 사용하고 있습니다. 한쪽에서 빼세요.`);
+}
+function assertCardsAllowed(job, contents) {
+  const used = new Set(contents.flatMap(item => item.images ?? []));
+  for (const { id } of job.excludeImages ?? []) if (used.has(id)) fail(`${id}는 상품 작업에서 excludeImages로 뺀 사진입니다. 카드에 필요하면 상품 등록 전에 excludeImages에서 빼거나, 콘텐츠 전용 작업에서 등록하세요.`);
+}
 const pendingIdentity = { accountName: 'pending-login', accountKey: 'pending-login', sessionKey: 'pending-login' };
 
 async function writeJson(file, value, exclusive = false) {
@@ -238,9 +252,10 @@ export class ProductImportPlugin {
 
   assemble(job, observed = { companyId: '1', identity: pendingIdentity }) {
     const { product, registration } = job.draft;
+    const excluded = new Set((job.excludeImages ?? []).map(entry => entry.id));
     const plan = {
-      ...copy(registration), target: { mode: 'NEW' }, product: copy(product), ...copy(observed),
-      source: { digest: job.sourceDigest, rows: product.itinerary.map(day => ({ id: 'day-' + day.day, sourceId: job.sourceDescriptor.id, day: day.day })), images: copy(job.images) },
+      ...copy(registration), ...analysisOf(job), target: { mode: 'NEW' }, product: copy(product), ...copy(observed),
+      source: { digest: job.sourceDigest, rows: product.itinerary.map(day => ({ id: 'day-' + day.day, sourceId: job.sourceDescriptor.id, day: day.day })), images: copy(job.images.filter(image => !excluded.has(image.id))) },
       itinerary: product.itinerary.map(day => ({ ...copy(day), sourceRowId: 'day-' + day.day })),
       seasonMode: job.seasonMode,
       ...(job.resumeFrom ? { resumeFrom: copy(job.resumeFrom) } : {})
@@ -255,7 +270,8 @@ export class ProductImportPlugin {
     if (job.seasonMode === 'included') questions.push(...flightPreflight(job.draft.registration.season, job.draft.product.departures?.find(item => item.startDate === job.draft.registration.season?.selectedDates?.[0])));
     if (job.seasonMode === 'included' && (!job.resumeFrom || job.resumeFrom.remaining?.[0] === 'season')) questions.push(...searchQueryPreflight(job.draft.registration.season));
     // A resumed job continues an already saved product, so its photos and texts can no longer change here.
-    if (!job.resumeFrom) questions.push(...packageCompleteness({ source: job.source, images: job.images, registration: job.draft.registration, omissions: job.omissions, requested: job.requestedPhotos }));
+    if (!job.resumeFrom) questions.push(...packageCompleteness({ source: job.source, images: job.images, registration: job.draft.registration, omissions: job.omissions, requested: job.requestedPhotos, sourceSections: job.sourceSections, excludeImages: job.excludeImages }));
+    const notices = job.resumeFrom ? [] : packageNotices({ source: job.source, registration: job.draft.registration });
     try {
       const plan = this.assemble(job);
       const adapters = createProductOnlyAdapters({ plan, identity: forbidden, authorizeWrite: forbidden, record: forbidden, loadImage: forbidden, verifyUploadedImage: forbidden });
@@ -266,10 +282,10 @@ export class ProductImportPlugin {
       }
     } catch (error) { questions.push({ field: 'registration', message: error.message }); }
     const unique = [...new Map(questions.map(question => [JSON.stringify(question), question])).values()];
-    return { readyForReview: unique.length === 0, questions: unique, erpVerified: false, imageCount: job.images.length, ...(job.omissions?.length ? { omissions: copy(job.omissions) } : {}) };
+    return { readyForReview: unique.length === 0, questions: unique, erpVerified: false, imageCount: job.images.length, ...(notices.length ? { notices } : {}), ...(job.omissions?.length ? { omissions: copy(job.omissions) } : {}) };
   }
 
-  async prepare({ id, product, registration, omissions } = {}) {
+  async prepare({ id, product, registration, sourceSections, excludeImages, omissions } = {}) {
     return this.exclusive(async () => {
       const job = await this.load(id);
       if (!editable.has(job.status, job)) fail('이미 검토를 시작한 작업입니다. 작업 상태를 먼저 확인하세요.');
@@ -278,6 +294,9 @@ export class ProductImportPlugin {
       if (job.seasonMode === 'excluded' && Object.hasOwn(registration, 'season')) fail('시즌 제외 작업에는 season을 전달하지 마세요.');
       assertBadgeLength(registration.display?.fields);
       job.omissions = validateOmissions(omissions);
+      job.sourceSections = validateSourceSections(sourceSections);
+      job.excludeImages = validateExcludeImages(excludeImages, new Set(job.images.map(image => image.id)));
+      assertExcludedUnused(job, registration, job.excludeImages);
       job.draft ={ product: copy(product), registration: copy(registration) };
       changeWait(job, null);
       job.validation = this.validate(job); job.status = job.validation.readyForReview ? 'ready-for-review' : 'needs-input';
@@ -319,7 +338,7 @@ export class ProductImportPlugin {
       const seed = resumeCheckpoint(originalPlan, rows, { dayCards }), childId = randomUUID();
       if (!same(originalPlan.product, parent.draft.product)) fail('원래 초안이 승인된 상품과 다릅니다.');
       const from = { id, planDigest: originalPlan.approvalBinding.planDigest, journalDigest: digest(journalText), planFileDigest: digest(planText), target: seed.targets, remaining: copy(seed.remaining), ...(addEvent ? { dayCards } : {}) };
-      const job = { version: 1, id: childId, createdAt: new Date().toISOString(), startedAt: parent.startedAt ?? parent.createdAt, status: 'source-ready', seasonMode: parent.seasonMode, source: copy(parent.source), sourceDigest: parent.sourceDigest, sourceDescriptor: copy(parent.sourceDescriptor), images: copy(parent.images), draft: copy(parent.draft), waits: copy(parent.waits ?? []), resumeFrom: from, resumeSeed: seed };
+      const job = { version: 1, id: childId, createdAt: new Date().toISOString(), startedAt: parent.startedAt ?? parent.createdAt, status: 'source-ready', seasonMode: parent.seasonMode, source: copy(parent.source), sourceDigest: parent.sourceDigest, sourceDescriptor: copy(parent.sourceDescriptor), images: copy(parent.images), draft: copy(parent.draft), waits: copy(parent.waits ?? []), ...Object.fromEntries(['sourceSections', 'excludeImages', 'omissions'].filter(name => parent[name]?.length).map(name => [name, copy(parent[name])])), resumeFrom: from, resumeSeed: seed };
       if (season !== undefined) { if (seed.remaining[0] !== 'season') fail('시즌이 이미 저장돼 있어 시즌을 바꿀 수 없습니다.'); job.draft.registration.season = copy(season); }
       if (addEvent) job.draft.registration.departure = copy(departure);
       job.validation = this.validate(job); job.status = job.validation.readyForReview ? 'ready-for-review' : 'needs-input';
@@ -607,6 +626,7 @@ export class ProductImportPlugin {
       const job = await this.load(id);
       if (job.contents?.status === 'completed' || (await this.contentJournal(id)).length) fail('저장을 시작한 콘텐츠 작업은 바꿀 수 없습니다. 새 원문 작업을 만드세요.');
       const items = validateContentPlan(contents, { imageIds: new Set(cardImages(job).map(image => image.id)) });
+      assertCardsAllowed(job, items);
       const accepted = validateOmissions(omissions);
       failQuestions(contentPhotoQuestions({ source: job.source, items, omissions: accepted }));
       job.contents = { status: 'ready-for-review', items, ...(accepted.length ? { omissions: accepted } : {}), preparedAt: new Date().toISOString() };
@@ -684,6 +704,7 @@ export class ProductImportPlugin {
       const job = await this.load(id);
       if (job.dayContents?.status === 'completed' || (await this.dayContentsJournal(id)).length) fail('저장을 시작한 일정 콘텐츠 작업은 바꿀 수 없습니다. 새 원문 작업을 만드세요.');
       const plan = validateDayContentPlan(dayContents, { imageIds: new Set(cardImages(job).map(image => image.id)) });
+      assertCardsAllowed(job, plan.contents);
       if (!plan.target) {
         // Default target: this job's own package product, only after its full scope was verified.
         const target = job.result?.target;
