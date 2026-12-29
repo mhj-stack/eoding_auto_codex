@@ -282,7 +282,7 @@ export class ProductImportPlugin {
       }
     } catch (error) { questions.push({ field: 'registration', message: error.message }); }
     const unique = [...new Map(questions.map(question => [JSON.stringify(question), question])).values()];
-    return { readyForReview: unique.length === 0, questions: unique, erpVerified: false, imageCount: job.images.length, ...(notices.length ? { notices } : {}), ...(job.omissions?.length ? { omissions: copy(job.omissions) } : {}) };
+    return { readyForReview: unique.length === 0, questions: unique, erpVerified: false, imageCount: job.images.length - (job.excludeImages?.length ?? 0), ...(job.excludeImages?.length ? { collectedImageCount: job.images.length } : {}), ...(notices.length ? { notices } : {}), ...(job.omissions?.length ? { omissions: copy(job.omissions) } : {}) };
   }
 
   async prepare({ id, product, registration, sourceSections, excludeImages, omissions } = {}) {

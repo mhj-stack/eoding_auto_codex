@@ -54,7 +54,10 @@ test('a product-point section must reach the detail blocks', () => {
   const text = '상품 POINT\n내용';
   assert.deepEqual(check({ text, elements: [{ heading: '상품 POINT' }, { list: ['노쇼핑'] }] }), []);
   assert.deepEqual(check({ text, elements: [{ type: '3', text: '상품 포인트' }, { type: '1', text: '노쇼핑' }] }), []);
-  for (const rest of [[], [{ images: ['image-0'] }], [{ heading: '호텔' }, { list: ['4성급'] }]]) assert.equal(check({ text, count: 1, elements: [{ heading: '상품 POINT' }, ...rest] }).length, 1);
+  for (const rest of [[], [{ images: ['image-0'] }], [{ heading: '예약 방법' }, { list: ['전화'] }], [{ images: ['image-0'] }, { heading: '호텔' }, { list: ['4성급'] }]]) assert.equal(check({ text, count: 1, elements: [{ heading: '상품 POINT' }, ...rest] }).length, 1);
+  const nested = [{ heading: '상품 POINT' }, { heading: '노쇼핑' }, { list: ['쇼핑 없음'] }];
+  assert.deepEqual(check({ text, elements: nested }), []);
+  assert.equal(check({ text, elements: nested, sourceSections: [{ title: '상품 POINT', target: '상세설명' }, { title: '노쇼핑', target: '혜택' }] }).length, 1);
   assert.deepEqual(check({ text, count: 1, elements: [{ heading: '상품 POINT' }, { images: ['image-0'] }, { list: ['노쇼핑'] }] }), []);
   assert.deepEqual(check({ text, omissions: omit('point') }), []);
   assert.match(check({ sourceSections: [{ title: '상품 POINT', target: '혜택' }], elements: [{ heading: '상품 POINT' }, { list: ['노쇼핑'] }] })[0].message, /상세설명이어야/);
@@ -98,12 +101,18 @@ test('a guide statement must match the guide field, and a tour leader is a manua
   assert.match(check({ text: '가이드 동행 없음', detail: { localGuide: true } })[0].message, /다릅니다/);
   for (const [text, localGuide] of [['현지가이드 있음', true], ['가이드 미동행', false]]) assert.deepEqual(check({ text, detail: { localGuide } }), []);
   for (const text of ['가이드 경비 $50 불포함', '오디오 가이드 있음', '전문 가이드\n불포함 사항', '가이드 동행 시 추가 요금', '가이드 경비 없음', '가이드 팁 없음', '가이드가 동행하지 않는 자유일정입니다']) assert.deepEqual(check({ text }), [], text);
+  for (const text of ['가이드&기사 경비 없음', '가이드/기사 경비 있음', '가이드 동행 비용 별도', '* 8명 미만 시, 가이드가 동행하지 않습니다.', '가이드 미동행(8명 미만 시)', '8명 미만일 경우,\n가이드 없음', '3일차 자유일정, 가이드 미동행', '현지 투어매니저 경비 없음', '미선택 시 현지 투어매니저 동행 : 미동행', '선택관광 미참여 시 가이드 미동행', '인솔 투어매니저가 동행합니다']) assert.deepEqual(check({ text }), [], text);
+  for (const text of ['전 일정 가이드 동행, 3일차 자유시간', '노팁 노옵션 가이드 동행', '노팁 가이드 동행', '가이드 동행, 가이드 팁 없음', '가이드 동행\n8명 미만 시, 가이드가 동행하지 않습니다', '현지 투어매니저\n도착 시 투어매니저와 미팅합니다', '공항에서 가이드 미팅 후 이동']) { assert.deepEqual(check({ text, detail: { localGuide: true } }), [], text); assert.match(check({ text })[0]?.message ?? '', /비어 있습니다/, text); }
+  for (const text of ['현지 투어매니저 동행 : 미동행', '투어매니저가 동행하지 않습니다']) assert.deepEqual([check({ text, detail: { localGuide: false } }), check({ text }).length], [[], 1], text);
   const both = '현지가이드 있음\n일부 구간 가이드 없음';
   assert.match(check({ text: both })[0].message, /모두 있습니다.*omissions에 guide/);
   for (const localGuide of [true, false]) assert.deepEqual(check({ text: both, detail: { localGuide } }), []);
   assert.deepEqual(check({ text: '현지가이드 있음', omissions: omit('guide') }), []);
   const notice = (text, tourLeader) => packageNotices({ source: { evidence: { text } }, registration: { content: { detail: { tourLeader } } } });
-  assert.match(notice('x', true)[0], /직접 체크/); assert.equal(notice('인솔자 있음').length, 1); assert.deepEqual(notice('인솔자 없음'), []); assert.deepEqual(notice('인솔자 있음', false), []);
+  assert.match(notice('x', true)[0], /직접 체크/); assert.equal(notice('인솔자 있음').length, 1); assert.deepEqual(notice('인솔자 없음'), []);
+  assert.equal(notice('전 일정 인솔자 동행, 자유시간 보장').length, 1); assert.equal(notice('인솔 투어매니저 동행').length, 1);
+  for (const text of ['인솔 투어매니저\n인솔 투어매니저가 동행하지 않습니다', '현지 투어매니저 있음', '15명 이상 시 인솔자 동행']) assert.deepEqual(notice(text), [], text);
+  assert.deepEqual(notice('인솔자 있음', false), []);
 });
 
 test('workbook cells are checked like page text', () => {
@@ -138,6 +147,7 @@ test('excluded photos leave the plan, need a reason, cannot be used elsewhere an
 
   const ready = await prepare({ excludeImages: [{ id: twin.id, reason }], sourceSections: [{ title: '적립 <쿠폰>', target: '제외', reason: '원문 회사 전용' }, { title: '소개', target: '상세설명' }], omissions: [{ item: 'layout', reason: '사진이 적습니다' }] });
   assert.equal(ready.status, 'ready-for-review', JSON.stringify(ready.validation));
+  assert.deepEqual([plain.validation.imageCount, plain.validation.collectedImageCount, ready.validation.imageCount, ready.validation.collectedImageCount], [3, undefined, 2, 3]);
   const saved = await runtime.load(job.id), plan = runtime.assemble(saved);
   assert.deepEqual(plan.source.images.map(image => image.id), [main.id, third.id]);
   assert.notEqual(plan.approvalBinding.planDigest, before.approvalBinding.planDigest);

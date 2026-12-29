@@ -98,13 +98,15 @@ function sectionTitles(source) {
 }
 
 const pointText = value => value.length <= 60 && POINT_IN_DETAIL.test(compact(value));
-/** The point title needs words under it before the next heading; a photo alone is not content. */
-function pointWritten(blocks) {
+/** The point title needs words under it, directly or under its own sub-headings; a photo alone is not content. */
+function pointWritten(blocks, sections) {
+  const otherSection = block => titleKeys(block.heading).some(value => !POINT_KEY.test(value) && (sections.has(value) || KNOWN_KEYS.some(pattern => pattern.test(value))));
   return blocks.some((block, index) => {
     const inText = (block.text ?? []).findIndex(row => pointText(row.text));
     if (block.heading === undefined ? inText < 0 : !pointText(block.heading)) return false;
     if (inText >= 0 && block.text.length > inText + 1) return true;
-    const rest = blocks.slice(index + 1), end = rest.findIndex(next => next.heading !== undefined);
+    const rest = blocks.slice(index + 1), nested = rest[0]?.heading !== undefined;
+    const end = rest.findIndex(next => next.heading !== undefined && (!nested || otherSection(next)));
     return (end < 0 ? rest : rest.slice(0, end)).some(next => next.text || next.list);
   });
 }
@@ -117,7 +119,7 @@ function sectionQuestions(source, sourceSections, blocks, omitted) {
   const points = sourceSections.filter(entry => titleKeys(entry.title).some(value => POINT_KEY.test(value))), misplaced = points.find(entry => entry.target !== '상세설명');
   if (misplaced) questions.push({ field: 'sourceSections', message: `"${misplaced.title}"의 target은 상세설명이어야 합니다. 상품 포인트는 상세설명에 넣습니다. 실제 상품 포인트가 아니면 omissions에 point와 이유를 적으세요.` });
   const title = [...titles].find(([value]) => POINT_KEY.test(value))?.[1] ?? points[0]?.title;
-  if (title && !pointWritten(blocks)) questions.push({ field: 'registration.content.elements', message: `원문에 "${title}" 섹션이 있는데 상세설명에 내용이 없습니다. {heading:'상품 POINT'} 아래에 파란 굵은 소제목({text:[{text,bold:true,color:'blue'}]})과 목록({list:[...]})으로 원문 사실만 정리하세요. 실제 상품 포인트가 아니면 omissions에 point와 이유를 적으세요.` });
+  if (title && !pointWritten(blocks, new Set([...titles.keys(), ...classified]))) questions.push({ field: 'registration.content.elements', message: `원문에 "${title}" 섹션이 있는데 상세설명에 내용이 없습니다. {heading:'상품 POINT'} 아래에 파란 굵은 소제목({text:[{text,bold:true,color:'blue'}]})과 목록({list:[...]})으로 원문 사실만 정리하세요. 실제 상품 포인트가 아니면 omissions에 point와 이유를 적으세요.` });
   return questions;
 }
 
@@ -132,19 +134,35 @@ function layoutQuestions(images, parsed) {
   return [{ field, message: `사진이 ${longest}장 연달아 나옵니다. 한 곳에는 3장까지만 두고 관련 소제목 아래로 나누세요.${rest.length ? ` 배치하지 않은 사진은 맨 아래에 붙습니다: ${rest.join(', ')}.` : ''} ${wayOut}` }];
 }
 
-const YES = '있음|있습니다|동행(?!\\s*(?:하지|안|없|불|시|비|여부))', NO = '(?:동행\\s*)?[:：]?\\s*(?:없음|없습니다|미동행|동행하지|동행\\s*안)';
-const statement = (who, words) => new RegExp(`(?<!오디오\\s*)${who}(?:가|는|이)?\\s*[:：]?\\s*(?:${words})`);
-/** Cost phrases and free-time lines say nothing about whether a guide or leader accompanies the tour. */
+const GUIDE = '(?:가이드|(?<!인솔\\s*)투어\\s*매니저)', LEADER = '(?:인솔자|인솔\\s*투어\\s*매니저)';
+const YES = '있음|있습니다|미팅(?!\\s*[:：]?\\s*(?:없|불|안))|동행(?!\\s*[:：]?\\s*(?:하지|안|없|불|시|비|여부|미동행))', NO = '(?:동행\\s*)?[:：]?\\s*(?:없음|없습니다|미동행|동행하지|동행\\s*안)';
+const statement = (who, words) => new RegExp(`(?<!오디오\\s*)${who}(?:가|는|이|와|과)?\\s*[:：]?\\s*(?:${words})`);
+/** An exception for some travellers or dates, not the product as sold. */
+const CONDITION = /\d\s*명\s*(?:미만|이하|이상)|(?:미만|이하|이상|미달|선택|미참여|불참|신청|요청)\s*시(?![가-힣])|경우|(?<!노\s*)선택\s*관광(?!\s*없)/;
+const CONDITION_END = /(?:시|때|경우(?:에는|에|엔)?)\s*$/;
+/** Whether the source says a guide or leader accompanies the product. Costs, conditions and free time say nothing about that. */
 function statements(source, who) {
   const label = new RegExp(`(${who}\\s*[:：]?)[ \\t]*\\r?\\n\\s*(?=있음|없음|동행|미동행)`, 'g');
-  const parts = [...sourceTexts(source).map(text => text.replace(label, '$1 ')), ...workbookRows(source).map(row => row.join(' '))]
-    .flatMap(text => text.split(/\r?\n/)).filter(line => !/자유\s*(?:일정|시간|여행)/.test(line))
-    .flatMap(line => line.split(/[,/|·;()]|\.\s/)).filter(part => !/경비|팁|불포함|캐디|요금|비용/.test(part));
-  const find = words => parts.map(part => part.match(statement(who, words))?.[0]).find(Boolean)?.replace(/\s+/g, ' ');
-  return { yes: find(YES), no: find(NO) };
+  const cost = new RegExp(`${who}\\s*(?:(?:[&·/+,]|및|와|과)\\s*(?:기사|캐디)\\s*)?(?:동행\\s*)?(?:경비|팁|비용|요금|봉사료)`, 'g');
+  const yes = statement(who, YES), no = statement(who, NO), found = {};
+  const texts = [...sourceTexts(source).map(text => text.replace(/((?:시|경우(?:에는|에|엔)?)\s*,)\s*\r?\n\s*/g, '$1 ').replace(label, '$1 ')), ...workbookRows(source).map(row => row.join(' '))];
+  for (const sentence of texts.flatMap(text => text.split(/\r?\n|;|\.\s/))) {
+    // "가이드 미동행(10명 미만 시)": the condition follows the statement.
+    if ([...sentence.matchAll(/\(([^)]*)\)/g)].some(([, note]) => CONDITION.test(note) && CONDITION_END.test(note))) continue;
+    let free = false;
+    for (const part of sentence.replace(cost, ' ').split(/[,/|·()]/)) {
+      if (CONDITION.test(part)) { if (CONDITION_END.test(part)) break; continue; }
+      if (/자유\s*(?:일정|시간|여행)/.test(part)) { free = true; continue; }
+      if (part.includes('불포함')) continue;
+      found.yes ??= part.match(yes)?.[0].replace(/\s+/g, ' ');
+      // "3일차 자유일정, 가이드 미동행" is about that free time only.
+      if (!free) found.no ??= part.match(no)?.[0].replace(/\s+/g, ' ');
+    }
+  }
+  return found;
 }
 function guideQuestions(source, localGuide) {
-  const { yes, no } = statements(source, '가이드'), field = 'registration.content.detail.localGuide', wayOut = '원문이 상품 전체의 가이드 여부를 말한 것이 아니면 omissions에 guide와 이유를 적으세요.';
+  const { yes, no } = statements(source, GUIDE), field = 'registration.content.detail.localGuide', wayOut = '원문이 상품 전체의 가이드 여부를 말한 것이 아니면 omissions에 guide와 이유를 적으세요.';
   if (yes && no) return localGuide === undefined ? [{ field, message: `원문에 "${yes}"과 "${no}"이 모두 있습니다. 상품 전체로는 어느 쪽인지 원문에서 확인해 localGuide를 true(있음) 또는 false(없음)로 정하세요. ${wayOut}` }] : [];
   if ((!yes && !no) || localGuide === Boolean(yes)) return [];
   return [{ field, message: `원문에 "${yes ?? no}"이라고 적혀 있는데 현지가이드 값이 ${localGuide === undefined ? '비어 있습니다' : '다릅니다'}. 원문을 다시 확인해 localGuide를 true(있음)/false(없음)로 넣으세요. ${wayOut}` }];
@@ -153,7 +171,7 @@ function guideQuestions(source, localGuide) {
 /** Nonblocking facts the plugin cannot save itself. */
 export function packageNotices({ source, registration }) {
   const leader = registration?.content?.detail?.tourLeader;
-  return leader === true || (leader === undefined && statements(source, '인솔자').yes) ? ['인솔자 있음은 자동으로 저장하지 않습니다. 등록이 끝나면 ERP 상품의 상세정보 > 여행참조정보에서 인솔자를 직접 체크하도록 사용자에게 알리세요.'] : [];
+  return leader === true || (leader === undefined && statements(source, LEADER).yes) ? ['인솔자 있음은 자동으로 저장하지 않습니다. 등록이 끝나면 ERP 상품의 상세정보 > 여행참조정보에서 인솔자를 직접 체크하도록 사용자에게 알리세요.'] : [];
 }
 
 export function packageCompleteness({ source, images = [], registration, omissions = [], requested = [], sourceSections = [], excludeImages = [] }) {
