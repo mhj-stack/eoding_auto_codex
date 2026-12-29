@@ -11,7 +11,14 @@ product.sources에 반환된 sourceDescriptor를 포함한다. 사용자 답변�
 
 ## 이미지
 여러 장은 product_import_images({id,images:[{url 또는 filePath,alt}]})로 한 번에 수집한다. 최대 4개를 동시에 읽고 같은 바이트는 합친다. 단일 product_import_image도 지원한다. 로컬 파일은 capabilities.inputDir 안에 있어야 한다. 반환된 image.id만 사용하며 path/hash/identity/approvalBinding을 발명하지 않는다.
-PNG/JPEG/WebP, 각 2MB 이하, 상품당 20장. 같은 바이트는 중복 수집하지 않는다. 도구는 원본 바이트를 그대로 보관한다.
+PNG/JPEG/WebP, 상품당 20장. 2MB를 넘는 사진은 도구가 자동으로 줄이고(원본 15MB까지), 나머지는 원본 바이트를 그대로 보관한다. 같은 바이트는 중복 수집하지 않는다.
+일부 사진을 못 받으면 성공한 사진은 보관되고 `failed`에 이유가 나온다. 한 장이 실패했다고 사진 한 장으로 줄여 등록하지 않는다. 같은 장소의 다른 사진으로 채운다.
+
+**원문 사진을 빠뜨리지 않는다.** source.evidence.images의 `alt`와 `section`(가까운 제목)으로 대표·호텔·관광지·선택관광·식사 사진을 구분한다. `linked:true`(다른 페이지로 가는 추천 상품), 광고·후기·항공사 로고는 뺀다.
+- 원문에 사진이 있으면 10장(원문이 더 적으면 전부) 이상 모은다. 관광지·선택관광 카드에 쓸 사진도 이때 함께 모은다.
+- 갤러리(display.images)는 상품을 대표하는 사진 3장 이상. 첫 장이 썸네일이다. 모은 사진은 모두 상세설명 아래에도 들어간다.
+- 브라우저로 직접 읽어 보충할 때는 `product_import_source_supplement`의 `images:[{url,alt,section?}]`에 본문 사진 주소도 넣는다.
+- 부족하면 prepare가 questions로 막는다. 원문 사진이 정말 쓸 수 없을 때만 `omissions:[{item:'photos'|'gallery'|'detail',reason}]`를 넣고 사용자에게 알린다. 질문을 피하려고 쓰지 않는다.
 
 ## 등록 매핑
 선택값은 `product_import_lookups({requests:[{key:'city',kind:'city',query:'목적지'},{key:'manager',kind:'manager',query:'현재 담당자'},{key:'departport',kind:'departport'}]})`처럼 한 번에 조회한다. 각 key는 고유하며 최대 20개, 내부 동시 GET은 최대 4개다. 결과의 정확한 label/value만 사용한다. 부분 실패 시 `errors`의 key만 다시 조회하고 성공한 검색은 반복하지 않는다. 조회 전후 회사·계정·세션이 같아야 결과가 반환된다. 아래 단일 lookup 예시는 구버전 대체 경로다.
@@ -23,11 +30,12 @@ registration:
   - cityLabel/managerLabel은 ERP 검색결과의 정확한 표시값. priority/cutoffDays는 1~999의 실제 운영값.
 - display: {fields: {short_description?, product_description?, badge1?, badge2?, badge3?}, images: [{sourceImageId}], imageQuery, sourceMode?}
   - badge1~badge3는 ERP에서 합쳐 15자(공백 포함)까지만 저장된다. 넘으면 prepare에서 거절한다.
-  - fields에는 원문에 근거한 표시 문구가 최소 하나 있어야 한다.
+  - short_description(한줄설명)은 필수. 원문의 핵심 특징을 한 문장으로 쓴다. product_description과 뱃지도 원문 근거가 있으면 채운다.
   - imageQuery는 이미지 검색용 명시 문자열.
   - 수집한 모든 이미지를 갤러리에 쓸 때는 sourceMode를 생략한다.
   - 일부만 대표/갤러리에 쓸 때 sourceMode=reference-subset. images에는 갤러리 이미지 ID를 순서대로 지정한다. 나머지도 상세 참조 이미지로 보존된다. 긴 상세 이미지를 전시 갤러리에 몰아넣지 않는다.
 - content: {detail: {include:[{name,description}], exclude:[{name,description}], information:[문자열], mainPoints:[문자열], shoppingCount:숫자문자열, includeNote?, excludeNote?}, elements:[{type:'3',text:제목},{type:'1',text:본문}]}
+  - elements(상세설명)는 원문을 두세 문장으로 줄이지 않는다. 상품 소개·특징, 호텔, 관광지·체험별 설명, 이용 안내, 유의사항을 소제목(type 3)과 본문(type 1)으로 나누어 원문에 있는 구체적 내용을 보존한다. 원문이 2,000자 이상인데 상세설명이 500자 미만이면 prepare가 막는다.
   - 쇼핑 횟수도 원문 또는 사용자 결정 근거가 필요하다.
   - 원문 일정에 쇼핑센터가 나오면 detail.shopping=[{name, cityLabel, time, items, refund:'possible'|'impossible', description, nameEn?, refundTerm?}]로 넣는다(최대 10곳). cityLabel은 `product_import_lookup({kind:'city'})`의 label 그대로. 저장 시 같은 도시·같은 이름의 사용 중인 ERP 쇼핑 콘텐츠가 있으면 재사용하고, 없으면 새로 만들어 상세의 쇼핑정보에 연결한다. 행사는 생성 시점의 상세를 복사하므로 쇼핑 연결은 행사보다 먼저 끝난다. 원문에 없는 품목·소요시간을 지어내지 않는다.
 - shell: {title: 일정표 이름}

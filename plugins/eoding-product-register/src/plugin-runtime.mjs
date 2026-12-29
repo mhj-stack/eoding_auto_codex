@@ -11,8 +11,9 @@ import { ScheduleSessionBrowser } from './schedule-session.mjs';
 import { ERP_URL } from './browser.mjs';
 import { readProductOnlyIdentity, startProductOnlyLauncher, validateProductOnlyLaunchPlan } from './product-only-launcher.mjs';
 import { createProductOnlyAdapters } from './product-only-adapters.mjs';
-import { readPublicImage, imageMime } from './plugin-image.mjs';
+import { readPublicImage, imageMime, shrinkImage, LIMIT, SOURCE_LIMIT } from './plugin-image.mjs';
 import { chromium } from 'playwright';
+import { validateOmissions, packageCompleteness, contentPhotoQuestions, fitCompleteness } from './content-completeness.mjs';
 import { flightPreflight, searchQueryPreflight, sourceQuality, workflowTiming, changeWait } from './plugin-workflow.mjs';
 import { scopeFor } from './product-only-review.mjs';
 import { resumeCheckpoint } from './plugin-resume.mjs';
@@ -31,6 +32,9 @@ const idPattern = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0
 const editableStatuses = new Set(['source-ready', 'needs-input', 'ready-for-review']);
 // A review that failed before any ERP write (no plan claim, no run journal) can be corrected in place.
 const retryableReview = job => job.status === 'review-preparation-failed' && job.failure?.erpWriteStarted === false && job.failure?.retryable === true;
+/** Photos added after the package was saved belong to content cards only; the saved product keeps its own reviewed list. */
+const cardImages = job => [...job.images, ...(job.contentImages ?? [])];
+const failQuestions = questions => { if (questions.length) fail(questions.map(question => question.message).join('\n')); };
 const editable = { has: (status, job) => editableStatuses.has(status) || (job !== undefined && retryableReview(job)) };
 const forbidden = () => fail('검증 단계에서는 저장할 수 없습니다.');
 const pendingIdentity = { accountName: 'pending-login', accountKey: 'pending-login', sessionKey: 'pending-login' };
@@ -147,21 +151,24 @@ export class ProductImportPlugin {
   async images({ id, images } = {}) {
     return this.exclusive(async () => {
       const job = await this.load(id);
-      if (!editable.has(job.status, job)) fail('검토 중이거나 실행된 작업의 이미지는 변경할 수 없습니다.');
+      const saved = /^completed/.test(job.status ?? '') && job.result?.finalCheck === 'verified';
+      if (!saved && !editable.has(job.status, job)) fail('검토 중이거나 실행된 작업의 이미지는 변경할 수 없습니다.');
+      const known = cardImages(job), list = saved ? (job.contentImages ??= []) : job.images;
       if (!Array.isArray(images) || images.length < 1 || images.length > 20) fail('이미지를 1~20개 전달하세요.');
       const captured = [];
-      // Bound concurrent public reads; persist only after every read succeeds.
+      // Bound concurrent public reads. One unreadable photo must not discard the others: report it instead.
+      const failed = [];
       for (let offset = 0; offset < images.length; offset += 4) {
         const batch = await Promise.allSettled(images.slice(offset, offset + 4).map(item => this.captureImage(item)));
-        const failed = batch.find(item => item.status === 'rejected');
-        if (failed) throw failed.reason;
-        captured.push(...batch.map(item => item.value));
+        batch.forEach((item, index) => item.status === 'fulfilled' ? captured.push(item.value) : failed.push({ index: offset + index, source: images[offset + index]?.url ?? images[offset + index]?.filePath, message: item.reason?.message ?? String(item.reason) }));
       }
-      const unique = new Set([...job.images.map(item => item.sha256), ...captured.map(item => item.sha256)]);
-      if (unique.size > 20) fail('상품당 최대 20개 이미지를 지원합니다.');
+      job.requestedPhotos = [...new Set([...(job.requestedPhotos ?? []), ...images.map(item => item.url).filter(Boolean)])].slice(-200);
+      if (!captured.length) { await this.save(job); fail(failed[0].message); }
+      const added = new Set(captured.map(item => item.sha256).filter(sha256 => !known.some(item => item.sha256 === sha256)));
+      if (list.length + added.size > 20) fail(saved ? '저장된 상품의 콘텐츠 카드용 사진은 최대 20개를 더 모을 수 있습니다.' : '상품당 최대 20개 이미지를 지원합니다.');
       const result = [];
       for (const { bytes, mimeType, sourceUrl, sha256, alt } of captured) {
-        const duplicate = job.images.find(item => item.sha256 === sha256);
+        const duplicate = [...known, ...list].find(item => item.sha256 === sha256);
         if (duplicate) { result.push(duplicate); continue; }
         const imageId = 'image-' + sha256.slice(0, 24);
         const name = imageId + ({ 'image/png': '.png', 'image/jpeg': '.jpg', 'image/webp': '.webp' })[mimeType];
@@ -170,10 +177,10 @@ export class ProductImportPlugin {
         catch (error) {
           if (error.code !== 'EEXIST' || (await lstat(image.path)).isSymbolicLink() || createHash('sha256').update(await readFile(image.path)).digest('hex') !== sha256) throw error;
         }
-        job.images.push(image); result.push(image);
+        list.push(image); result.push(image);
       }
-      job.status = 'source-ready'; job.validation = null;
-      await this.save(job); return { images: [...new Map(result.map(item => [item.id, item])).values()], inputImageIds: result.map(item => item.id), totalImages: job.images.length };
+      if (!saved) { job.status = 'source-ready'; job.validation = null; }
+      await this.save(job); return { images: [...new Map(result.map(item => [item.id, item])).values()], inputImageIds: result.map(item => item.id), totalImages: cardImages(job).length, ...(failed.length ? { failed, notice: '일부 사진을 받지 못했습니다. 나머지는 저장했습니다. 같은 장소의 다른 사진으로 채우고, 못 넣은 사진은 사용자에게 알리세요.' } : {}) };
     });
   }
 
@@ -181,8 +188,10 @@ export class ProductImportPlugin {
       if (typeof alt !== 'string' || !alt.trim() || alt.length > 1000) fail('이미지 설명이 필요합니다.');
       if (Boolean(filePath) === Boolean(url)) fail('로컬 이미지 경로 또는 공개 이미지 URL 하나만 지정하세요.');
       let bytes, mimeType, sourceUrl;
-      if (url) ({ bytes, mimeType, sourceUrl } = await (this.readers.readImage ?? readPublicImage)(url));
-      else {
+      if (url) {
+        ({ bytes, mimeType, sourceUrl } = await (this.readers.readImage ?? (value => readPublicImage(value, { limit: SOURCE_LIMIT })))(url));
+        if (bytes.length > LIMIT) ({ bytes, mimeType } = await (this.readers.shrinkImage ?? shrinkImage)(bytes, mimeType));
+      } else {
         const root = await realpath(this.inputDir), resolved = await realpath(path.resolve(filePath));
         const relative = path.relative(root, resolved);
         if (relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) fail('이미지는 EODING_INPUT_DIR 안에 있어야 합니다.');
@@ -195,15 +204,16 @@ export class ProductImportPlugin {
       return { bytes, mimeType, sourceUrl, sha256, alt };
   }
 
-  async supplement({ id, url, text, sections, includeSource = true } = {}) {
+  async supplement({ id, url, text, sections, images, includeSource = true } = {}) {
     return this.exclusive(async () => {
       if (typeof includeSource !== 'boolean') fail('includeSource는 true 또는 false여야 합니다.');
       const job = await this.load(id);
       if (!editable.has(job.status, job) || job.source.kind !== 'url' || url !== job.source.label) fail('검토 전 같은 상품 URL의 보충 원문만 추가할 수 있습니다.');
       if (typeof text !== 'string' || !text.trim() || text.length > 200000 || !Array.isArray(sections) || !sections.length || sections.some(value => typeof value !== 'string' || !value.trim() || value.length > 200)) fail('보충 원문과 직접 확인한 상세/일차 구간이 필요합니다.');
+      if (images !== undefined && (!Array.isArray(images) || images.length > 80 || images.some(image => !/^https?:\/\//.test(image?.url ?? '') || typeof image.alt !== 'string'))) fail('보충 사진은 {url, alt} 80개 이하입니다.');
       job.source.supplements ??= [];
       if (job.source.supplements.length >= 10) fail('보충 원문은 최대 10회 추가할 수 있습니다.');
-      if (!job.source.supplements.some(item => item.digest === digest(text))) job.source.supplements.push({ text, sections: copy(sections), url, untrusted: true, digest: digest(text), capturedAt: new Date().toISOString() });
+      if (!job.source.supplements.some(item => item.digest === digest(text))) job.source.supplements.push({ text, sections: copy(sections), ...(images?.length ? { images: copy(images) } : {}), url, untrusted: true, digest: digest(text), capturedAt: new Date().toISOString() });
       job.sourceDigest = digest(job.source); job.status = 'source-ready'; job.validation = null;
       await this.save(job); return this.get({ id, includeSource });
     });
@@ -236,6 +246,8 @@ export class ProductImportPlugin {
     questions.push(...source.errors.map(error => ({ field: error.field, message: error.message })));
     if (job.seasonMode === 'included') questions.push(...flightPreflight(job.draft.registration.season, job.draft.product.departures?.find(item => item.startDate === job.draft.registration.season?.selectedDates?.[0])));
     if (job.seasonMode === 'included' && (!job.resumeFrom || job.resumeFrom.remaining?.[0] === 'season')) questions.push(...searchQueryPreflight(job.draft.registration.season));
+    // A resumed job continues an already saved product, so its photos and texts can no longer change here.
+    if (!job.resumeFrom) questions.push(...packageCompleteness({ source: job.source, images: job.images, registration: job.draft.registration, omissions: job.omissions, requested: job.requestedPhotos }));
     try {
       const plan = this.assemble(job);
       const adapters = createProductOnlyAdapters({ plan, identity: forbidden, authorizeWrite: forbidden, record: forbidden, loadImage: forbidden, verifyUploadedImage: forbidden });
@@ -246,10 +258,10 @@ export class ProductImportPlugin {
       }
     } catch (error) { questions.push({ field: 'registration', message: error.message }); }
     const unique = [...new Map(questions.map(question => [JSON.stringify(question), question])).values()];
-    return { readyForReview: unique.length === 0, questions: unique, erpVerified: false, imageCount: job.images.length };
+    return { readyForReview: unique.length === 0, questions: unique, erpVerified: false, imageCount: job.images.length, ...(job.omissions?.length ? { omissions: copy(job.omissions) } : {}) };
   }
 
-  async prepare({ id, product, registration } = {}) {
+  async prepare({ id, product, registration, omissions } = {}) {
     return this.exclusive(async () => {
       const job = await this.load(id);
       if (!editable.has(job.status, job)) fail('이미 검토를 시작한 작업입니다. 작업 상태를 먼저 확인하세요.');
@@ -257,6 +269,7 @@ export class ProductImportPlugin {
       if (!Array.isArray(product?.sources) || !product.sources.some(item => same(item, job.sourceDescriptor))) fail('반환된 sourceDescriptor를 product.sources에 그대로 포함하세요.');
       if (job.seasonMode === 'excluded' && Object.hasOwn(registration, 'season')) fail('시즌 제외 작업에는 season을 전달하지 마세요.');
       assertBadgeLength(registration.display?.fields);
+      job.omissions = validateOmissions(omissions);
       job.draft ={ product: copy(product), registration: copy(registration) };
       changeWait(job, null);
       job.validation = this.validate(job); job.status = job.validation.readyForReview ? 'ready-for-review' : 'needs-input';
@@ -506,12 +519,14 @@ export class ProductImportPlugin {
   }
 
   /** Validate and persist the AI-authored FIT draft for an existing source job. Never touches ERP. */
-  async fitPrepare({ id, fit } = {}) {
+  async fitPrepare({ id, fit, omissions } = {}) {
     return this.exclusive(async () => {
       const job = await this.load(id);
       if (['running', 'completed'].includes(job.fit?.status) || (await this.fitJournal(id)).length) fail('이미 저장을 시작한 자유여행 작업은 초안을 바꿀 수 없습니다. 실패했다면 product_fit_register로 이어서 진행하세요.');
       const draft = validateFitPlan(fit, { imageIds: new Set(job.images.map(image => image.id)) });
-      job.fit = { status: 'ready-for-review', draft, preparedAt: new Date().toISOString() };
+      const accepted = validateOmissions(omissions);
+      failQuestions(fitCompleteness({ source: job.source, images: job.images, places: draft.places, omissions: accepted, requested: job.requestedPhotos }));
+      job.fit = { status: 'ready-for-review', draft, ...(accepted.length ? { omissions: accepted } : {}), preparedAt: new Date().toISOString() };
       await this.save(job);
       return { id, status: job.fit.status, notice: 'product_fit_review로 ERP 선택값을 확정하고 검토 요약을 받으세요.' };
     });
@@ -579,12 +594,14 @@ export class ProductImportPlugin {
   }
 
   /** Validate and persist a batch of contents for a source job. Photos come only from the job's images. Never touches ERP. */
-  async contentPrepare({ id, contents } = {}) {
+  async contentPrepare({ id, contents, omissions } = {}) {
     return this.exclusive(async () => {
       const job = await this.load(id);
       if (job.contents?.status === 'completed' || (await this.contentJournal(id)).length) fail('저장을 시작한 콘텐츠 작업은 바꿀 수 없습니다. 새 원문 작업을 만드세요.');
-      const items = validateContentPlan(contents, { imageIds: new Set(job.images.map(image => image.id)) });
-      job.contents = { status: 'ready-for-review', items, preparedAt: new Date().toISOString() };
+      const items = validateContentPlan(contents, { imageIds: new Set(cardImages(job).map(image => image.id)) });
+      const accepted = validateOmissions(omissions);
+      failQuestions(contentPhotoQuestions({ source: job.source, items, omissions: accepted }));
+      job.contents = { status: 'ready-for-review', items, ...(accepted.length ? { omissions: accepted } : {}), preparedAt: new Date().toISOString() };
       await this.save(job);
       return { id, status: 'ready-for-review', count: items.length, quality: contentQuality(items), withoutPhotos: items.filter(item => !item.images.length).map(item => item.name) };
     });
@@ -600,7 +617,7 @@ export class ProductImportPlugin {
       const page = await this.browser.ensurePage(), observed = await this.identityReader(page);
       const resolved = await resolveContents(page, job.contents.items);
       if (!same(await this.identityReader(page), observed)) fail('검토 중 회사·계정·로그인 세션이 변경됐습니다.');
-      const plan = { kind: 'content-v1', id, companyId: observed.companyId, identity: copy(observed.identity), sourceDigest: job.sourceDigest, images: job.images.map(({ id: imageId, sha256 }) => ({ id: imageId, sha256 })), items: copy(job.contents.items), resolved };
+      const plan = { kind: 'content-v1', id, companyId: observed.companyId, identity: copy(observed.identity), sourceDigest: job.sourceDigest, images: cardImages(job).map(({ id: imageId, sha256 }) => ({ id: imageId, sha256 })), items: copy(job.contents.items), resolved };
       const planDigest = digest(JSON.stringify(plan));
       await writeJson(this.contentPaths(id).plan, { ...plan, planDigest });
       job.contents.status = 'reviewed'; job.contents.planDigest = planDigest; await this.save(job);
@@ -616,7 +633,7 @@ export class ProductImportPlugin {
       const job = await this.load(id);
       if (!['reviewed', 'failed', 'running'].includes(job.contents?.status)) fail('검토를 마친(또는 중단 후 장부를 확인해 이어갈) 콘텐츠 작업만 실행할 수 있습니다.');
       const paths = this.contentPaths(id), { planDigest: stored, ...plan } = JSON.parse(await readFile(paths.plan, 'utf8'));
-      if (digest(JSON.stringify(plan)) !== stored || stored !== job.contents.planDigest || planDigest !== stored || !same(plan.items, job.contents.items) || plan.sourceDigest !== job.sourceDigest || !same(plan.images, job.images.map(({ id: imageId, sha256 }) => ({ id: imageId, sha256 })))) fail('검토한 계획과 현재 작업이 다릅니다. 다시 검토하세요.');
+      if (digest(JSON.stringify(plan)) !== stored || stored !== job.contents.planDigest || planDigest !== stored || !same(plan.items, job.contents.items) || plan.sourceDigest !== job.sourceDigest || !same(plan.images, cardImages(job).map(({ id: imageId, sha256 }) => ({ id: imageId, sha256 })))) fail('검토한 계획과 현재 작업이 다릅니다. 다시 검토하세요.');
       if (companyId !== plan.companyId || accountName !== plan.identity.accountName) fail('위임된 회사·계정이 검토와 다릅니다.');
       const page = await this.browser.ensurePage(), account = o => ({ companyId: o.companyId, accountName: o.identity.accountName, accountKey: o.identity.accountKey });
       const session = await this.identityReader(page);
@@ -629,7 +646,7 @@ export class ProductImportPlugin {
       const journal = { rows, append: async row => { const entry = { ...row, at: new Date().toISOString() }; await appendLine(paths.journal, entry); rows.push(entry); } };
       job.contents.status = 'running'; job.contents.startedAt = new Date().toISOString(); job.contents.failure = null; await this.save(job);
       const active = { id, stage: 'starting', startedAt: Date.now(), rows }; this.contentActive = active;
-      active.done = runContents({ page, items: plan.items, resolved: plan.resolved, images: job.images, journal, assertIdentity, companyId: plan.companyId, progress: name => { active.stage = name; } })
+      active.done = runContents({ page, items: plan.items, resolved: plan.resolved, images: cardImages(job), journal, assertIdentity, companyId: plan.companyId, progress: name => { active.stage = name; } })
         .then(async results => {
           const current = await this.load(id);
           current.contents.status = 'completed'; current.contents.results = results; current.contents.failure = null;
@@ -654,20 +671,22 @@ export class ProductImportPlugin {
   }
 
   /** Validate and persist day content cards for a saved package schedule. Never touches ERP. */
-  async dayContentsPrepare({ id, dayContents } = {}) {
+  async dayContentsPrepare({ id, dayContents, omissions } = {}) {
     return this.exclusive(async () => {
       const job = await this.load(id);
       if (job.dayContents?.status === 'completed' || (await this.dayContentsJournal(id)).length) fail('저장을 시작한 일정 콘텐츠 작업은 바꿀 수 없습니다. 새 원문 작업을 만드세요.');
-      const plan = validateDayContentPlan(dayContents, { imageIds: new Set(job.images.map(image => image.id)) });
+      const plan = validateDayContentPlan(dayContents, { imageIds: new Set(cardImages(job).map(image => image.id)) });
       if (!plan.target) {
         // Default target: this job's own package product, only after its full scope was verified.
         const target = job.result?.target;
         if (!/^completed/.test(job.status ?? '') || job.result?.finalCheck !== 'verified' || !target?.productId || !target?.scheduleId) fail('이 작업에 독립 재조회까지 완료된 패키지 상품이 없습니다. productId와 scheduleId를 지정하세요.');
         plan.target = { productId: String(target.productId), scheduleId: String(target.scheduleId) };
       }
-      job.dayContents = { status: 'ready-for-review', plan, preparedAt: new Date().toISOString() };
+      const accepted = validateOmissions(omissions);
+      failQuestions(contentPhotoQuestions({ source: job.source, items: plan.contents, omissions: accepted }));
+      job.dayContents = { status: 'ready-for-review', plan, ...(accepted.length ? { omissions: accepted } : {}), preparedAt: new Date().toISOString() };
       await this.save(job);
-      return { id, status: 'ready-for-review', target: plan.target, days: plan.days.length, cards: plan.days.reduce((sum, day) => sum + day.cards.length, 0), newContentCandidates: plan.contents.map(item => item.name), notice: job.result?.departure?.eventId ? `이 작업은 행사 ${job.result.departure.eventId}을(를) 이미 만들었습니다. 카드는 상품 일정에만 추가되고 그 행사에는 들어가지 않습니다.` : '카드는 상품 일정에 추가됩니다. 이미 만든 행사에는 들어가지 않으므로 행사는 카드를 완료한 뒤 만드세요.' };
+      return { id, status: 'ready-for-review', target: plan.target, days: plan.days.length, cards: plan.days.reduce((sum, day) => sum + day.cards.length, 0), newContentCandidates: plan.contents.map(item => item.name), withoutPhotos: plan.contents.filter(item => !item.images.length).map(item => item.name), notice: job.result?.departure?.eventId ? `이 작업은 행사 ${job.result.departure.eventId}을(를) 이미 만들었습니다. 카드는 상품 일정에만 추가되고 그 행사에는 들어가지 않습니다.` : '카드는 상품 일정에 추가됩니다. 이미 만든 행사에는 들어가지 않으므로 행사는 카드를 완료한 뒤 만드세요.' };
     });
   }
 
@@ -681,7 +700,7 @@ export class ProductImportPlugin {
       const page = await this.browser.ensurePage(), observed = await this.identityReader(page);
       const resolved = await resolveDayContents(page, job.dayContents.plan);
       if (!same(await this.identityReader(page), observed)) fail('검토 중 회사·계정·로그인 세션이 변경됐습니다.');
-      const plan = { kind: 'day-contents-v1', id, companyId: observed.companyId, identity: copy(observed.identity), sourceDigest: job.sourceDigest, images: job.images.map(({ id: imageId, sha256 }) => ({ id: imageId, sha256 })), plan: copy(job.dayContents.plan), resolved };
+      const plan = { kind: 'day-contents-v1', id, companyId: observed.companyId, identity: copy(observed.identity), sourceDigest: job.sourceDigest, images: cardImages(job).map(({ id: imageId, sha256 }) => ({ id: imageId, sha256 })), plan: copy(job.dayContents.plan), resolved };
       const planDigest = digest(JSON.stringify(plan));
       await writeJson(this.dayContentsPaths(id).plan, { ...plan, planDigest });
       job.dayContents.status = 'reviewed'; job.dayContents.planDigest = planDigest; await this.save(job);
@@ -697,7 +716,7 @@ export class ProductImportPlugin {
       const job = await this.load(id);
       if (!['reviewed', 'failed', 'running'].includes(job.dayContents?.status)) fail('검토를 마친(또는 중단 후 장부를 확인해 이어갈) 일정 콘텐츠 작업만 실행할 수 있습니다.');
       const paths = this.dayContentsPaths(id), { planDigest: stored, ...plan } = JSON.parse(await readFile(paths.plan, 'utf8'));
-      if (digest(JSON.stringify(plan)) !== stored || stored !== job.dayContents.planDigest || planDigest !== stored || !same(plan.plan, job.dayContents.plan) || plan.sourceDigest !== job.sourceDigest || !same(plan.images, job.images.map(({ id: imageId, sha256 }) => ({ id: imageId, sha256 })))) fail('검토한 계획과 현재 작업이 다릅니다. 다시 검토하세요.');
+      if (digest(JSON.stringify(plan)) !== stored || stored !== job.dayContents.planDigest || planDigest !== stored || !same(plan.plan, job.dayContents.plan) || plan.sourceDigest !== job.sourceDigest || !same(plan.images, cardImages(job).map(({ id: imageId, sha256 }) => ({ id: imageId, sha256 })))) fail('검토한 계획과 현재 작업이 다릅니다. 다시 검토하세요.');
       if (companyId !== plan.companyId || accountName !== plan.identity.accountName) fail('위임된 회사·계정이 검토와 다릅니다.');
       const page = await this.browser.ensurePage(), account = o => ({ companyId: o.companyId, accountName: o.identity.accountName, accountKey: o.identity.accountKey });
       const session = await this.identityReader(page);
@@ -710,7 +729,7 @@ export class ProductImportPlugin {
       const journal = { rows, append: async row => { const entry = { ...row, at: new Date().toISOString() }; await appendLine(paths.journal, entry); rows.push(entry); } };
       job.dayContents.status = 'running'; job.dayContents.startedAt = new Date().toISOString(); job.dayContents.failure = null; await this.save(job);
       const active = { id, stage: 'starting', startedAt: Date.now(), rows }; this.dayContentsActive = active;
-      active.done = runDayContents({ page, plan: plan.plan, resolved: plan.resolved, images: job.images, journal, assertIdentity, companyId: plan.companyId, progress: name => { active.stage = name; } })
+      active.done = runDayContents({ page, plan: plan.plan, resolved: plan.resolved, images: cardImages(job), journal, assertIdentity, companyId: plan.companyId, progress: name => { active.stage = name; } })
         .then(async result => {
           const current = await this.load(id);
           current.dayContents.status = 'completed'; current.dayContents.result = result; current.dayContents.failure = null;

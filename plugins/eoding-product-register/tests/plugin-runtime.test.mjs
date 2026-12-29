@@ -60,7 +60,7 @@ test('persisted pending execution is never silently made retryable after restart
   await assert.rejects(() => f.runtime.review({ id: f.job.id }), /등록 준비/);
 });
 
-test('batch images use bounded parallel reads, deduplicate bytes, and do not persist a partial failed batch', async t => {
+test('batch images use bounded parallel reads, deduplicate bytes, and keep the good photos when one fails', async t => {
   let concurrent = 0, peak = 0;
   const f = await fixture(t, { readers: { readImage: async url => {
     concurrent++; peak = Math.max(peak, concurrent); await new Promise(resolve => setTimeout(resolve, 8)); concurrent--;
@@ -70,8 +70,11 @@ test('batch images use bounded parallel reads, deduplicate bytes, and do not per
   const result = await f.runtime.images({ id: f.job.id, images: Array.from({ length: 9 }, (_, index) => ({ url: `https://example.com/${index}`, alt: `image ${index}` })) });
   assert.equal(peak, 4); assert.equal(result.images.length, 1); assert.equal(result.inputImageIds.length, 9); assert.equal(result.totalImages, 1);
   const second = await f.runtime.source({ text: 'Second source', seasonMode: 'excluded' });
-  await assert.rejects(() => f.runtime.images({ id: second.id, images: [{ url: 'https://example.com/good', alt: 'good' }, { url: 'https://example.com/bad', alt: 'bad' }] }), /fixture image failed/);
-  assert.equal((await f.runtime.get({ id: second.id })).images.length, 0);
+  const partial = await f.runtime.images({ id: second.id, images: [{ url: 'https://example.com/bad', alt: 'bad' }, { url: 'https://example.com/good', alt: 'good' }] });
+  assert.equal(partial.images.length, 1);
+  assert.deepEqual(partial.failed, [{ index: 0, source: 'https://example.com/bad', message: 'fixture image failed' }]);
+  assert.equal((await f.runtime.get({ id: second.id })).images.length, 1);
+  await assert.rejects(() => f.runtime.images({ id: second.id, images: [{ url: 'https://example.com/bad', alt: 'bad' }] }), /fixture image failed/);
 });
 
 test('source supplement retains the original descriptor, binds new evidence, and rejects another URL', async t => {

@@ -108,6 +108,24 @@ async function expandSections(page, budgetMs) {
   return clicked;
 }
 
+/** Scrolls once through the page so lazily loaded photos get their real address, then returns to the top. */
+async function revealLazyImages(page, budgetMs) {
+  const until = Date.now()+budgetMs;
+  try {
+    for (let step=0; step<40 && Date.now()<until; step++) {
+      const done = await page.evaluate(() => {
+        const root = document.scrollingElement ?? document.documentElement, before = root.scrollTop;
+        root.scrollTo({ top: before + Math.max(400, innerHeight*0.9), behavior: 'instant' });
+        return root.scrollTop <= before;
+      });
+      if (done) break;
+      await page.waitForTimeout(Math.max(0, Math.min(150, until-Date.now())));
+    }
+    await page.waitForTimeout(Math.max(0, Math.min(700, until-Date.now())));
+    await page.evaluate(() => (document.scrollingElement ?? document.documentElement).scrollTo({ top: 0, behavior: 'instant' }));
+  } catch {}
+}
+
 /** No ERP browser, profile, storage state, credentials, or cookies are reused. */
 export async function readSource(input, options = {}) {
   const timeoutMs = bounded(options.timeoutMs,45_000,120_000,'timeoutMs');
@@ -195,6 +213,7 @@ export async function readSource(input, options = {}) {
     await page.waitForLoadState('networkidle',{timeout:Math.max(1,Math.min(5000,deadline-Date.now()-2000))}).catch(()=>{});
     const expanded = await expandSections(page, Math.max(0,Math.min(4000,deadline-Date.now()-2000)));
     if (expanded) warn('Expanded '+expanded+' collapsed section(s) before reading.');
+    await revealLazyImages(page, Math.max(0,Math.min(8000,deadline-Date.now()-4000)));
     if (fatalNavigationError) throw fatalNavigationError;
     if (pendingNavigation) fail('Source redirected after initial rendering; retry its target directly');
     const finalUrl = await validate(page.url());
@@ -219,10 +238,24 @@ export async function readSource(input, options = {}) {
       const seenImages = new Set();
       for (const img of main.querySelectorAll('img')) {
         if (!visible(img) || images.length >= 80) continue;
-        let source; try { source = new URL(img.currentSrc || img.getAttribute('data-src') || img.src, location.href); } catch { continue; }
+        const lazy = ['data-src','data-original','data-lazy-src','data-lazy'].map(name => img.getAttribute(name)).find(Boolean);
+        const loaded = img.naturalWidth > 1 && /^https?:/.test(img.currentSrc);
+        if (img.naturalWidth && img.naturalWidth < 80 && !lazy) continue;
+        let source; try { source = new URL((loaded && !(lazy && img.naturalWidth < 80) ? img.currentSrc : lazy) || img.currentSrc || img.src, location.href); } catch { continue; }
         if (!['http:', 'https:'].includes(source.protocol) || source.username || source.password || seenImages.has(source.href)) continue;
         seenImages.add(source.href);
-        images.push({url:source.href.slice(0,8192),alt:(img.alt || '').slice(0,1000),width:img.naturalWidth,height:img.naturalHeight});
+        // Nearest preceding heading names the place or day a photo belongs to.
+        let section = '';
+        for (let node=img, depth=0; node && node!==main && depth<8 && !section; node=node.parentElement, depth++) {
+          for (let prior=node.previousElementSibling; prior && !section; prior=prior.previousElementSibling) {
+            const heading = prior.matches('h1,h2,h3,h4,h5,strong') ? prior : [...prior.querySelectorAll('h1,h2,h3,h4,h5,strong')].at(-1);
+            section = (heading?.innerText ?? '').replace(/\s+/g,' ').trim().slice(0,100);
+          }
+        }
+        const anchor = img.closest('a[href]');
+        let linked = false;
+        try { const target = anchor && new URL(anchor.href); linked = Boolean(target && /^https?:$/.test(target.protocol) && target.pathname !== location.pathname && !/\.(?:png|jpe?g|webp|gif)$/i.test(target.pathname)); } catch {}
+        images.push({url:source.href.slice(0,8192),alt:(img.alt || '').slice(0,1000),width:img.naturalWidth,height:img.naturalHeight,...(section?{section}:{}),...(linked?{linked}:{})});
       }
       return {title:document.title.slice(0,2000),text:allText.slice(0,maxTextLength),links,images,
         truncated:allText.length>maxTextLength || linkCount>maxLinks,
