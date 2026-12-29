@@ -510,18 +510,24 @@ export async function startProductOnlyLauncher({ plan: rawPlan, planPath, dataDi
   });
   const verifyResume = async page => {
     await assertResume();
-    const transport = await installStageTransport(page, `resume-reconcile:${plan.approvalBinding.planDigest}`, async () => {
+    const transport = await installStageTransport(page, `resume-reconcile:${plan.approvalBinding.planDigest}:${randomUUID()}`, async () => {
       const owner = page.context(), guard = route => ['GET', 'HEAD'].includes(route.request().method()) ? route.fallback() : route.abort();
       await owner.route('**/*', guard);
       return async () => owner.unroute('**/*', guard);
     });
-    const proof = await adapters.reconcileSavedStages(page, clone(resume.checkpoint));
-    const { readback } = await import('./product-season-adapter.mjs');
-    const seasons = await readback(page, { target: { productId: String(resume.targets.productId) }, assertIdentity: async () => ({ identityDigest: digest(await identity(page)) }) });
-    // Season resume must find no season; departure resume must find exactly the verified season.
-    const savedSeason = resume.checkpoint.season?.seasonId;
-    if (savedSeason ? !same(seasons.seasons, [savedSeason]) : seasons.seasons.length !== 0) fail(savedSeason ? 'Saved season membership changed; departure resume blocked' : 'Existing season detected; resume cannot replay a season write');
-    await assertResume(); transport.verify(); return proof;
+    try {
+      const proof = await adapters.reconcileSavedStages(page, clone(resume.checkpoint));
+      const { readback } = await import('./product-season-adapter.mjs');
+      const seasons = await readback(page, { target: { productId: String(resume.targets.productId) }, assertIdentity: async () => ({ identityDigest: digest(await identity(page)) }) });
+      // Season resume must find no season; departure resume must find exactly the verified season.
+      const savedSeason = resume.checkpoint.season?.seasonId;
+      if (savedSeason ? !same(seasons.seasons, [savedSeason]) : seasons.seasons.length !== 0) fail(savedSeason ? 'Saved season membership changed; departure resume blocked' : 'Existing season detected; resume cannot replay a season write');
+      await assertResume(); return proof;
+    } finally {
+      // This stage only reads and its guard blocks every write until the next stage takes over,
+      // so a failed re-read leaves no unknown outcome behind in this window.
+      transport.verify();
+    }
   };
   const coordinator = new ProductOnlyExecutionCoordinator({ browser: browserForRun, approval: { claim: request => store.claim(request) }, journal, adapters, budgetMode, ...(resume ? { resume: { targets: resume.targets, results: resume.results, verify: verifyResume } } : {}) });
   const coordinatorPreflight = preflightProductOnlyExecution(plan, coordinator);

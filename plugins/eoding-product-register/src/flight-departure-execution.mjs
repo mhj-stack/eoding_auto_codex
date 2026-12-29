@@ -1,4 +1,5 @@
 import { digest } from './core.mjs';
+import { nativeMeal } from './meal-types.mjs';
 import { flightDepartureInputIssue, flightDepartureSegments, flightDepartureCoverage } from './flight-departure.mjs';
 import { prepareFlightForm, readFlightForm } from './flight-form-read.mjs';
 import { readPersistedFlights, verifyPersistedFlights } from './flight-persistence-read.mjs';
@@ -235,8 +236,7 @@ function observe(page, url) {
 }
 
 export function expectedMeals(day) {
-  const native=new Map([['불포함',16],['호텔식',2],['한식',5],['현지식',3]]);
-  return Object.fromEntries(['breakfast','lunch','dinner'].map(kind=>[kind,native.has(day.meals[kind])?{type:native.get(day.meals[kind]),text:''}:{type:17,text:day.meals[kind]}]));
+  return Object.fromEntries(['breakfast','lunch','dinner'].map(kind=>[kind,nativeMeal(day.meals[kind])]));
 }
 function assertVerifiedBaseline(masterBasic, sourceSchedule, required, product) {
   if (masterBasic.url !== `${ORIGIN}/tour/master_product/${required.productId}/change/` || masterBasic.status !== '2' || masterBasic.title !== product.title || masterBasic.masterCode !== required.masterCode || !same(masterBasic, required.basicSnapshot)) fail('Verified flight basic dependency changed before departure');

@@ -17,6 +17,7 @@ async function fixture(t, options = {}) {
   await writeFile(imagePath, png);
   const product = structuredClone(sample);
   product.departures[0].prices[0] = { ...product.departures[0].prices[0], adult: { currency: 'KRW', amount: 120000 }, child: { currency: 'KRW', amount: 100000 }, infant: { currency: 'KRW', amount: 10000 } };
+  product.itinerary[0].meals.dinner = '기내식';
   const mapping = registration({ id: 'image-1', name: 'fixture.png' });
   const plan = { ...mapping, target: { mode: 'NEW' }, product, identity, companyId: tenant.companyId, seasonMode: 'included', departure: { create: true, status: '3' }, source: { rows: product.itinerary.map(day => ({ id: `r${day.day}` })), images: [{ id: 'image-1', name: 'fixture.png', path: imagePath, mimeType: 'image/png', sha256: pngHash, alt: 'test image' }] }, itinerary: product.itinerary.map(day => ({ ...day, sourceRowId: `r${day.day}` })), season: {
     fields: { title: 'Test season', currency_code: 'KRW', adult_base_price: '100000', child_base_price: '80000', infant_base_price: '10000', adult_fuel_price: '20000', child_fuel_price: '20000', infant_fuel_price: '0', min_pax_count: '2', max_pax_count: '10', 'depart-0-depart_date': product.departures[0].startDate, 'depart-0-flight_no': 'WE0531', 'depart-0-depart_time': '10:05', 'depart-0-arrive_time': '12:45', 'depart-0-moving_time': '160', 'arrive-0-depart_date': product.departures[0].endDate, 'arrive-0-flight_no': 'WE0532', 'arrive-0-depart_time': '14:05', 'arrive-0-arrive_time': '17:30', 'arrive-0-moving_time': '205' },
@@ -79,9 +80,18 @@ test('resume independently verifies saved content then creates only the missing 
   const resumed = await runtime.resume({ id: parent.id });
   assert.equal(resumed.status, 'ready-for-review', JSON.stringify(resumed.validation));
   await assert.rejects(() => runtime.resume({ id: parent.id }), /EEXIST/);
+  const client = await chromium.launch({ headless: true });
+  // A continuation that stops while re-reading wrote nothing, so the same job may be reviewed again.
+  first.server.state.seasons.push({ id: '999' });
+  const stopped = await runtime.review({ id: resumed.id }), stoppedDone = runtime.active.done, stoppedPage = await client.newPage();
+  await stoppedPage.goto(stopped.reviewUrl); await stoppedPage.locator('input[name="company"]').fill(first.plan.product.company.tenant); await stoppedPage.locator('input[name="account"]').fill(identity.accountName); await stoppedPage.locator('button[type="submit"]').click({ noWaitAfter: true });
+  await stoppedDone; first.server.state.seasons.pop();
+  assert.equal((await runtime.get({ id: resumed.id })).status, 'needs-reconciliation'); assert.deepEqual(first.server.writes.map(item => item.kind), before);
+  const evidence = await readFile(path.join(runtime.directory(resumed.id), 'run', 'journal.jsonl'), 'utf8');
+  const reopened = await runtime.resume({ id: resumed.id }); assert.equal(reopened.id, resumed.id); assert.equal(reopened.status, 'ready-for-review');
+  assert.equal(await readFile(path.join(runtime.directory(resumed.id), 'attempt-1', 'run', 'journal.jsonl'), 'utf8'), evidence);
   const review = await runtime.review({ id: resumed.id }); assert.deepEqual(review.scope, ['season', 'departure']);
   const done = runtime.active.done;
-  const client = await chromium.launch({ headless: true });
   try {
     const page = await client.newPage(); await page.goto(review.reviewUrl);
     await page.locator('input[name="company"]').fill(first.plan.product.company.tenant); await page.locator('input[name="account"]').fill(identity.accountName); await page.locator('button[type="submit"]').click({ noWaitAfter: true });
@@ -90,7 +100,42 @@ test('resume independently verifies saved content then creates only the missing 
     assert.equal(result.result?.finalCheck, 'verified', JSON.stringify(result.failure));
     assert.deepEqual(first.server.writes.map(item => item.kind), [...before, 'season', 'departure']);
     assert.equal(first.departureServer.createPosts, 1);
+    await assert.rejects(() => runtime.resume({ id: resumed.id }));
+    // Once a stage has begun, a stopped continuation is never reopened.
+    const finished = await runtime.load(resumed.id); finished.status = 'needs-reconciliation'; await runtime.save(finished);
+    await assert.rejects(() => runtime.resume({ id: resumed.id }), /독립 대사/);
   } finally { await client.close(); }
+});
+
+test('an event can be added after the season itself was finished by a continuation', { timeout: 120000 }, async t => {
+  const first = await fixture(t, { omitSeasonDuration: true, departure: false });
+  assert.ok(first.error); first.server.state.omitSeasonDuration = false; const before = first.server.writes.length;
+  const runtime = new ProductImportPlugin({ dataDir: path.join(first.root, 'chain-state'), browser: first.browser, identityReader: async () => ({ companyId: tenant.companyId, identity }), launchOptions: { identityReader: async () => identity, controls: contentControls, verifyUploadedImage: async ({ receipt, source }) => ({ tenantId: tenant.companyId, src: receipt.src, sha256: source.sha256 }) } });
+  first.cleanup.push(() => runtime.close());
+  const { id } = await runtime.source({ text: 'Fixture original product source', seasonMode: 'included' }), parent = await runtime.load(id), bound = validateProductOnlyLaunchPlan(first.plan);
+  parent.draft = { product: structuredClone(first.plan.product), registration: Object.fromEntries(['basic', 'display', 'content', 'shell', 'season'].map(key => [key, structuredClone(first.plan[key])])) };
+  parent.images = bound.source.images; parent.status = 'needs-reconciliation'; await runtime.save(parent);
+  await writeFile(path.join(runtime.directory(id), 'approved-plan.json'), JSON.stringify(bound));
+  await cp(path.join(first.root, 'run'), path.join(runtime.directory(id), 'run'), { recursive: true });
+  const client = await chromium.launch({ headless: true }); first.cleanup.push(() => client.close());
+  const finish = async (job, scope) => {
+    const review = await runtime.review({ id: job.id }), done = runtime.active.done, page = await client.newPage(); assert.deepEqual(review.scope, scope);
+    await page.goto(review.reviewUrl); await page.locator('input[name="company"]').fill(first.plan.product.company.tenant); await page.locator('input[name="account"]').fill(identity.accountName); await page.locator('button[type="submit"]').click({ noWaitAfter: true });
+    await done; const result = await runtime.get({ id: job.id }); assert.equal(result.result?.finalCheck, 'verified', JSON.stringify(result.failure));
+  };
+  const season = await runtime.resume({ id }); await finish(season, ['season']);
+  const departure = { create: true, status: '3' };
+  // The earlier run is still pinned: a changed journal blocks the event before any reservation.
+  const journal = path.join(runtime.directory(id), 'run', 'journal.jsonl'), kept = await readFile(journal, 'utf8');
+  await writeFile(journal, kept.replace('"kind"', '"kind" ')); await assert.rejects(() => runtime.resume({ id: season.id, departure }), /변경됐습니다/); await writeFile(journal, kept);
+  const event = await runtime.resume({ id: season.id, departure });
+  // The window dies while the event form is opening: nothing was authorized, so the same job reopens once more.
+  const target = await runtime.browser.ensurePage(), dead = route => route.abort(); await target.route('**/create_product/**', dead);
+  await assert.rejects(() => finish(event, ['departure'])); await target.unroute('**/create_product/**', dead);
+  assert.equal(first.departureServer.createPosts, 0); assert.equal((await runtime.resume({ id: event.id })).id, event.id);
+  await finish(event, ['departure']);
+  assert.deepEqual(first.server.writes.slice(before).map(item => item.kind), ['season', 'departure']); assert.equal(first.departureServer.createPosts, 1);
+  await assert.rejects(() => runtime.resume({ id: event.id, departure }), /원래 작업에만/); await assert.rejects(() => runtime.resume({ id: season.id, departure }), /EEXIST/);
 });
 
 /** Finishes product+season without an event and hands the run to a runtime as a completed job. */

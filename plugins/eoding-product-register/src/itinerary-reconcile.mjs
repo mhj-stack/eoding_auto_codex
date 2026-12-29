@@ -1,4 +1,5 @@
 import { canonical } from './core.mjs';
+import { nativeMeal } from './meal-types.mjs';
 import { readScheduleList } from './schedule-read.mjs';
 import { readScheduleDetail } from './schedule-detail-read.mjs';
 
@@ -51,12 +52,7 @@ function expectedProduct(value) {
   return { ...trip, itineraryByDay: days };
 }
 function expectedMeals(day) {
-  return Object.fromEntries(MEALS.map(kind => {
-    const source = day.meals[kind];
-    // Exact native options independently observed in company22 meal catalog.
-    const nativeType = new Map([['불포함',16],['호텔식',2],['한식',5],['현지식',3]]).get(source);
-    return [kind, nativeType === undefined ? { type: 17, text: source } : { type: nativeType, text: '' }];
-  }));
+  return Object.fromEntries(MEALS.map(kind => [kind, nativeMeal(day.meals[kind])]));
 }
 function same(left, right) { return canonical(left) === canonical(right); }
 function sameMeals(left, right) { return same(left, right); }

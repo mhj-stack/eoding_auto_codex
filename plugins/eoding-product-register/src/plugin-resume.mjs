@@ -28,6 +28,14 @@ function seed({ evidence, content, prepared }, verifiedPhases, extra = {}) {
   return { results: receipts, checkpoint, targets: { mode: 'NEW', productId: basic.productId, masterCode: basic.masterCode, scheduleId: shell.scheduleId } };
 }
 
+/** Join the season receipt of a resumed run to the earlier receipts it was seeded with. */
+function continued({ evidence, content }, prior, targets) {
+  const verified = evidence.filter(row => row.status === 'receipt-verified');
+  if (!same(prior.remaining, ['season']) || !same(prior.results?.map(row => row.name), content) || !same(prior.targets, targets)) fail('이어하기 이전의 저장 기록이 다릅니다.');
+  if (verified.length !== 1 || verified[0].phase !== 'season' || verified[0].result?.name !== 'season' || !verified[0].result.verification) fail('이어한 시즌의 저장 확인이 필요합니다.');
+  return { results: [...structuredClone(prior.results), structuredClone(verified[0].result)], checkpoint: structuredClone(prior.checkpoint), targets: structuredClone(prior.targets) };
+}
+
 function savedSeason(result) {
   const season = result.results.at(-1).receipt;
   if (season?.kind !== 'season-save-receipt-v1' || season.target?.productId !== String(result.targets.productId) || !/^[1-9]\d*$/.test(String(season.seasonId))) fail('저장 확인된 시즌 영수증이 없습니다.');
@@ -63,14 +71,15 @@ export function departureResumeCheckpoint(plan, events) {
 /**
  * Event for a finished product: content and season completed with a verified final check, and no event
  * was requested. ERP copies the itinerary into an event when it is created, so day content cards must be
- * linked between that run and this one. `dayCards` are their verified receipts.
+ * linked between that run and this one. `dayCards` are their verified receipts. `prior` is the pinned
+ * checkpoint of a run that itself resumed at the season: its journal holds only the season receipt.
  */
-export function completedSeasonCheckpoint(plan, events, { dayCards = [] } = {}) {
+export function completedSeasonCheckpoint(plan, events, { dayCards = [], prior } = {}) {
   if (plan?.departure?.create === true) fail('행사까지 이미 완료된 작업입니다.');
   const run = originalRun(plan, events, { completed: true }), completed = events.filter(row => row.kind === 'completed');
   if (completed.length !== 1 || completed[0].result?.finalCheck?.status !== 'verified') fail('독립 재조회까지 완료된 작업이 아닙니다.');
   if (events.some(row => row.event?.phase === 'departure')) fail('행사 쓰기 기록이 있습니다. 먼저 독립 재조회가 필요합니다.');
-  const result = seed(run, [...run.content, 'season']);
+  const result = prior ? continued(run, prior, completed[0].result.targets) : seed(run, [...run.content, 'season']);
   result.checkpoint.season = savedSeason(result);
   result.checkpoint.dayCards = structuredClone(dayCards);
   return { ...result, remaining: ['departure'] };
