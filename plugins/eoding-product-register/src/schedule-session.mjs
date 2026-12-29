@@ -20,6 +20,16 @@ function assertPrivateDataDir(dataDir) {
   return resolved;
 }
 
+/** ERP "new feature" bubbles cover the whole page and block clicks. Hide them in this window only; the account's own setting is untouched. */
+export function hideFeatureCoach() {
+  const add = () => {
+    if (!document.documentElement || document.getElementById('eoding-hide-coach')) return;
+    const style = document.createElement('style'); style.id = 'eoding-hide-coach'; style.textContent = '#quickmenu_coach{display:none!important}';
+    document.documentElement.append(style);
+  };
+  add(); document.addEventListener('DOMContentLoaded', add);
+}
+
 export class ScheduleSessionBrowser extends EodingBrowser {
   constructor(options = {}) {
     const dataDir = assertPrivateDataDir(options.dataDir);
@@ -47,6 +57,7 @@ export class ScheduleSessionBrowser extends EodingBrowser {
       ...(this.restoreSession ? { args: ['--restore-last-session'], ignoreDefaultArgs: ['about:blank'] } : {})
     });
     context.setDefaultTimeout(10000);
+    await context.addInitScript?.(hideFeatureCoach);
     const pages = context.pages();
     if (pages.length > 1) {
       await context.close().catch(() => {});

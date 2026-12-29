@@ -92,3 +92,18 @@ test('the reader scrolls to lazy photos and records their heading and outgoing l
   assert.equal(by('lazy.png')?.section, '아일랜드 호핑투어');
   assert.equal(by('ad.png')?.linked, true); assert.ok(by('attr.png'));
 });
+
+test('a page the collector cannot open keeps a URL job and asks for its photos', async t => {
+  const inputDir = await mkdtemp(path.join(os.tmpdir(), 'unreadable-')); t.after(() => rm(inputDir, { recursive: true, force: true }));
+  const make = message => new ProductImportPlugin({ dataDir: path.join(inputDir, 'data-' + message.length), inputDir, readers: { readSource: async () => { throw new Error(message); } } });
+  const blocked = make('page.goto: Timeout 30000ms exceeded.\nCall log'), url = 'https://example.com/p/1';
+  const job = await blocked.source({ url, seasonMode: 'excluded' });
+  assert.equal(job.source.evidence.status, 'unreadable'); assert.equal(job.sourceQuality.needsBrowserRead, true);
+  const registration = { display: { fields: { short_description: '한줄' }, images: [] } };
+  assert.match(packageCompleteness({ source: job.source, registration })[0].message, /source_supplement/);
+  assert.deepEqual(packageCompleteness({ source: job.source, registration, omissions: [{ item: 'photos', reason: '원문에 사진 없음' }] }), []);
+  const filled = await blocked.supplement({ id: job.id, url, text: '1일차 일정', sections: ['1일차'], images: [{ url: 'https://example.com/a.jpg', alt: '호핑투어' }] });
+  assert.match(packageCompleteness({ source: filled.source, registration })[0].message, /1장 있는데 0장/);
+  await assert.rejects(() => make('Source host is private').source({ url, seasonMode: 'excluded' }), /private/);
+  await assert.rejects(() => make('Source returned HTTP 404').source({ url, seasonMode: 'excluded' }), /404/);
+});

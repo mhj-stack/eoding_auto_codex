@@ -70,6 +70,14 @@ function executionProgress(events = []) {
 }
 
 /** The localhost review owns every write claim, including explicitly delegated submissions. */
+/** Sites that refuse the collector still get a URL job, so the visible page (text and photos) can be supplemented and checked. */
+const unreadableEvidence = url => error => {
+  const message = String(error?.message ?? error).split('\n')[0].slice(0, 300);
+  if (!/timeout|timed out|net::ERR_(?:HTTP2|CONNECTION|EMPTY|TIMED)|returned HTTP (?:401|403|408|429|5\d\d)/i.test(message)) throw error;
+  return { untrusted: true, status: 'unreadable', coverage: 'none', capturedAt: new Date().toISOString(), url, title: '', text: '', links: [], images: [], warnings: [], truncated: false,
+    reviewReasons: ['자동 수집이 이 페이지를 열지 못했습니다(' + message + '). 같은 URL을 반복 수집하거나 텍스트 원문으로 바꾸지 말고, 브라우저로 연 상품 화면의 본문·전체 일차와 사진 주소를 source_supplement의 text·images로 넣으세요.'] };
+};
+
 export class ProductImportPlugin {
   constructor({ dataDir, inputDir, browser, readers = {}, identityReader = readProductOnlyIdentity, launch = startProductOnlyLauncher, launchOptions = {}, approvalBrowserLauncher = chromium } = {}) {
     if (!dataDir?.trim()) fail('EODING_DATA_DIR을 지정하세요.');
@@ -129,7 +137,7 @@ export class ProductImportPlugin {
       if (!['excluded', 'included'].includes(seasonMode)) fail('시즌 포함/제외 범위를 먼저 정하세요.');
       if ([url, filePath, text].filter(value => value !== undefined).length !== 1) fail('URL, 엑셀, 상품 원문 텍스트 중 하나만 전달하세요.');
       let source;
-      if (url !== undefined) source = { kind: 'url', label: url, evidence: await (this.readers.readSource ?? readSource)(url) };
+      if (url !== undefined) source = { kind: 'url', label: url, evidence: await (this.readers.readSource ?? readSource)(url).catch(unreadableEvidence(url)) };
       else if (filePath !== undefined) source = { kind: 'excel', label: await workbookSourceLabel(filePath, this.inputDir), evidence: await collectWorkbookEvidence(filePath, { inputDir: this.inputDir, reader: this.readers.readWorkbook }) };
       else {
         if (typeof text !== 'string' || !text.trim() || text.length > 200000) fail('원문 텍스트는 1~200,000자여야 합니다.');

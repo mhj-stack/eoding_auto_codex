@@ -33,7 +33,9 @@ const label = image => (image.alt || image.section || image.url).slice(0, 60);
 /** `requested` holds every photo address already tried, so duplicates and unreadable photos never block forever. */
 function photoQuestion(source, images, omitted, requested) {
   const candidates = photoCandidates(source), needed = Math.min(candidates.length, 10);
-  if (omitted.has('photos') || images.length >= needed) return [];
+  if (omitted.has('photos')) return [];
+  if (source?.evidence?.status === 'unreadable' && !candidates.length && images.length < 3) return [{ field: 'images', message: '자동 수집이 안 된 페이지인데 원문 사진 목록이 없습니다. 브라우저로 연 상품 화면을 끝까지 내리고 사진 슬라이드를 넘겨(빈 data:image는 아직 안 뜬 사진) 실제 사진 주소를 product_import_source_supplement의 images에 넣으세요. 정말 사진이 없으면 omissions에 photos와 이유를 적으세요.' }];
+  if (images.length >= needed) return [];
   const tried = new Set([...requested, ...images.map(image => image.sourceUrl)]), remaining = candidates.filter(image => !tried.has(image.url));
   if (images.length && !remaining.length) return [];
   const missing = [...new Set(remaining.map(label))].slice(0, 12);
