@@ -5,7 +5,7 @@
 ## 순서
 
 1. `product_import_source`(seasonMode `excluded`)로 근거 자료(상품 링크, 엑셀, 사용자가 준 목록·텍스트)를 기록한다.
-2. **사진은 찾아오지 않는다.** 원문·사용자 자료에 그 콘텐츠의 사진이 있으면 `product_import_images`로 모아 `images`에 넣고, 없으면 `images`를 생략한다. 업체 로고가 박힌 광고 이미지는 넣지 않는다. 사진을 이름에 확신 없이 짝짓지 않는다.
+2. **원문 사진은 반드시 넣고, 다른 곳에서 찾아오지는 않는다.** 원문·사용자 자료에 그 콘텐츠의 사진이 있으면(`alt`나 `section`이 같은 이름) `product_import_images`로 모아 `images`에 넣고, 없으면 `images`를 생략한다. 같은 이름의 원문 사진이 있는데 비워 두면 prepare가 거절한다. 그 사진을 쓸 수 없을 때만 `omissions:[{item:'photo:<key>',reason}]`로 이유를 남긴다. 업체 로고가 박힌 광고 이미지는 넣지 않는다. 사진을 이름에 확신 없이 짝짓지 않는다.
 3. `product_import_lookups`로 도시 표시명(예: `아유타야(AUB)`)을 확인한다.
 4. `product_content_prepare({id, contents})` → `product_content_review({id})`로 기존 재사용/신규 생성과 사진 유무 요약을 사용자에게 보여준다.
 5. 사용자가 같은 범위의 등록을 지시했거나 맡겼으면 추가 승인 질문 없이 `product_content_register({id, companyId, accountName, planDigest, delegation:{explicitUserRequest:true, userInstruction:'직접 사용자의 원문'}})`. 즉시 `status='running'`을 반환하고 백그라운드로 실행한다.
