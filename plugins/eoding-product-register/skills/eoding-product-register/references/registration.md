@@ -7,7 +7,7 @@ product_import_source는 작업 id, sourceDescriptor, sourceDigest와 source.evi
 
 product.sources에 반환된 sourceDescriptor를 포함한다. 사용자 답변은 kind=text인 별도 출처로 추가하고 evidence에 연결한다. evidence는 {field, sourceId, location, quote}이며 title, destinations, tripType, includesFlight, currency, nights, days, itinerary 및 포함한 cancellation/departures의 근거를 기록한다.
 
-상품 형식은 도구가 반환하는 fictionalProductExample을 참고하되 예시의 실제 값은 재사용하지 않는다. schemaVersion=1.0. hotels는 일정상의 원문 정보이며 호텔 배정 지시가 아니다. 원문에 없는 취소정책은 시즌 제외 시 cancellation=null, 출발일은 departures=[]로 보존할 수 있다. 모든 일차의 breakfast/lunch/dinner를 명시하며 임의로 0원/불포함/미정으로 채우지 않는다.
+상품 형식은 도구가 반환하는 fictionalProductExample을 참고하되 예시의 실제 값은 재사용하지 않는다. schemaVersion=1.0. hotels는 원문에 나온 호텔 이름의 기록이다. 상품 등록만으로는 일정에 연결되지 않으므로 등록 뒤 [day-contents.md](day-contents.md)의 `days[].hotels`로 예정 호텔을 연결한다. 원문에 없는 취소정책은 시즌 제외 시 cancellation=null, 출발일은 departures=[]로 보존할 수 있다. 모든 일차의 breakfast/lunch/dinner를 명시하며 임의로 0원/불포함/미정으로 채우지 않는다.
 
 ## 이미지
 여러 장은 product_import_images({id,images:[{url 또는 filePath,alt}]})로 한 번에 수집한다. 최대 4개를 동시에 읽고 같은 바이트는 합친다. 단일 product_import_image도 지원한다. 로컬 파일은 capabilities.inputDir 안에 있어야 한다. 반환된 image.id만 사용하며 path/hash/identity/approvalBinding을 발명하지 않는다.
@@ -109,7 +109,7 @@ registration:
   - localGuide: 원문에 현지가이드 있음/없음이 적혀 있을 때만 넣는다. true이면 여행참조정보의 현지가이드를 체크해 저장한다. false이면 체크하지 않은 채로 둔다. 저장되는 값은 생략했을 때와 같고 홈페이지에는 둘 다 "현지가이드 없음"으로 보인다. 그래서 false는 원문이 없음이라고 확인했다는 기록이며 별도의 '없음' 값을 ERP에 쓰지 않는다. 근거가 없으면 생략한다.
   - tourLeader(인솔자)는 자동 저장하지 않는다. true이면 validation.notices가 나오므로 ERP에서 직접 체크하도록 사용자에게 알린다.
   - elements(상세설명)는 원문을 두세 문장으로 줄이지 않는다. 상품 소개·특징, 호텔, 관광지·체험별 설명, 이용 안내, 유의사항을 소제목(heading)과 본문(text)·목록(list)으로 나누어 원문에 있는 구체적 내용을 보존한다. 원문이 2,000자 이상인데 상세설명이 500자 미만이면 prepare가 막는다.
-  - **예정 호텔 이름을 빠뜨리지 않는다.** 원문에 숙소 후보가 있으면(접힌 목록·"총 N개의 예정 호텔" 포함) 모두 펼쳐 읽고, 상세설명의 `예정 호텔` 소제목 아래 list에 이름을 전부 적는다. "4성급 호텔"처럼 등급만 적고 끝내지 않는다. 확정 시점(예: 출발 3일 전)과 바뀔 수 있다는 안내도 원문대로 적고, 예정 호텔을 확정으로 쓰지 않는다. 이 플러그인은 ERP 호텔 칸을 배정하지 않아 홈페이지 일정에 "호텔 없음"으로 보이므로, 등록 결과를 알릴 때 이 점과 ERP에서 직접 배정해야 한다는 것을 함께 말한다.
+  - **예정 호텔 이름을 빠뜨리지 않는다.** 원문에 숙소 후보가 있으면(접힌 목록·"총 N개의 예정 호텔" 포함) 모두 펼쳐 읽고, 상세설명의 `예정 호텔` 소제목 아래 list에 이름을 전부 적는다. "4성급 호텔"처럼 등급만 적고 끝내지 않는다. 확정 시점(예: 출발 3일 전)과 바뀔 수 있다는 안내도 원문대로 적고, 예정 호텔을 확정으로 쓰지 않는다. 홈페이지 일정의 호텔 칸은 예정이라는 표시 없이 이름만 보여 주므로, 숙박하는 일차의 본문(itinerary description)에도 확정 시점 안내를 원문대로 남긴다. 호텔 칸은 등록이 끝난 뒤 [day-contents.md](day-contents.md)대로 연결한다.
   - 쇼핑 횟수도 원문 또는 사용자 결정 근거가 필요하다.
   - 쇼핑 횟수만 넣고 쇼핑센터를 비워 두면 홈페이지 쇼핑정보를 눌렀을 때 "총 0회"와 빈 화면이 나온다. 쇼핑센터 이름은 일정이 아니라 하단의 접힌 탭("쇼핑센터정보", "교환/환불 안내")에 있는 경우가 많으므로 열어 보기 전에 없다고 판단하지 않는다. 후보가 방문 횟수보다 많으면(예: 3회 방문에 9곳) 원문에 적힌 곳을 모두 넣고 shoppingCount는 방문 횟수 그대로 둔다. 10곳을 넘으면 앞에서부터 10곳을 넣고 사용자에게 알린다.
   - 원문 일정이나 쇼핑정보에 쇼핑센터가 나오면 detail.shopping=[{name, cityLabel, time, items, refund:'possible'|'impossible', description, nameEn?, refundTerm?}]로 넣는다(최대 10곳). cityLabel은 `product_import_lookup({kind:'city'})`의 label 그대로. 저장 시 같은 도시·같은 이름의 사용 중인 ERP 쇼핑 콘텐츠가 있으면 재사용하고, 없으면 새로 만들어 상세의 쇼핑정보에 연결한다. 행사는 생성 시점의 상세를 복사하므로 쇼핑 연결은 행사보다 먼저 끝난다. 원문에 없는 품목·소요시간을 지어내지 않는다.

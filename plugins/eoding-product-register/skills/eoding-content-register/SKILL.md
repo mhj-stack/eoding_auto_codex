@@ -1,6 +1,6 @@
 ---
 name: eoding-content-register
-description: 어딩 ERP 콘텐츠(관광지·식당·쇼핑·선택관광·미팅장소)를 링크·엑셀·목록으로 등록한다. 같은 도시·이름이 있으면 재사용하고 없는 것만 만든다. 사진은 찾아오지 않고 원문에 있을 때만 넣는다. '콘텐츠 등록', '관광지 등록', '식당/쇼핑/선택관광 콘텐츠 만들어줘' 요청에 쓴다.
+description: 어딩 ERP 콘텐츠(관광지·식당·쇼핑·선택관광·미팅장소·호텔)를 링크·엑셀·목록으로 등록한다. 같은 도시·이름이 있으면 재사용하고 없는 것만 만든다. 사진은 찾아오지 않고 원문에 있을 때만 넣는다. '콘텐츠 등록', '관광지 등록', '식당/쇼핑/선택관광/호텔 콘텐츠 만들어줘' 요청에 쓴다.
 ---
 
 # 어딩 콘텐츠 등록
@@ -15,7 +15,9 @@ description: 어딩 ERP 콘텐츠(관광지·식당·쇼핑·선택관광·미�
 6. 사용자가 같은 범위의 등록을 지시했거나 맡겼으면 추가 승인 질문 없이 `product_content_register`에 검토 결과 그대로와 직접 사용자의 원문 지시를 넘긴다. 요약 전달은 진행 안내이며 다시 승인받는 절차가 아니다. 반환된 `running`은 완료가 아니다.
 7. `product_import_get({id})`의 `.contents`와 `revision`을 받고, 다음부터 `product_import_get({id,afterRevision:revision,waitMs:30000})`로 변경을 기다린다. `unchanged:true`면 그대로 이어서 기다린다. 이 인자가 없는 구버전만 `compact:true`를 사용한다. 원문이 필요한 경우만 `includeSource:true`로 읽는다. `contents.status='completed'`에서 생성·재사용·정보 부족 결과와 링크를 보고한다. 콘텐츠 요청에서 패키지/FIT 스키마를 읽지 않는다.
 
-만든 콘텐츠를 패키지 상품 일정의 일차에 카드로 붙이는 요청은 `product_day_contents_schema`([day-contents.md](../eoding-product-register/references/day-contents.md))로 이어서 진행한다. 콘텐츠 결과의 `contentId`를 그대로 참조한다.
+호텔은 이름만 넣지 말고 원문의 등급·영문명·주소·전화·홈페이지·체크인/아웃·시설·객실 비품을 채운다. 이름이 바뀐 호텔은 지금 이름의 자료만 쓴다([contents.md](../eoding-product-register/references/contents.md)의 "호텔").
+
+만든 콘텐츠를 패키지 상품 일정의 일차에 카드나 예정 호텔로 붙이는 요청은 `product_day_contents_schema`([day-contents.md](../eoding-product-register/references/day-contents.md))로 이어서 진행한다. 콘텐츠 결과의 `contentId`를 그대로 참조한다.
 
 실패·중단 후에는 같은 검토와 장부로 재조회부터 진행한다. 이미 저장 시도한 항목이 조회되지 않거나 저장된 번호와 다르면 자동 재생성하지 말고 원래 작업번호를 보존해 대사한다. `product_import_close`는 실행과 재조회가 끝날 때까지 기다린다.
 
