@@ -210,14 +210,25 @@ function assertCopiedSchedule(event, source) {
   return { copiedScheduleId: copied.selected_schedule_id, contents, images };
 }
 
+/** Names what the event copy holds, so a hotel or card the ERP did not copy is reported instead of a generic failure. */
+function itineraryMismatch(contents) {
+  const hotels = new Map();
+  for (const link of JSON.parse(contents)) if (link.typeId === 2) hotels.set(link.day, (hotels.get(link.day) ?? 0) + 1);
+  const listed = [...hotels].map(([day, count]) => `${day}일차 ${count}곳`).join(', ') || '없음';
+  const error = new Error(`행사에 복사된 일정의 콘텐츠 카드 또는 호텔이 상품 일정과 다릅니다(행사 일정의 호텔: ${listed}). 행사는 이미 생성됐으니 다시 만들지 말고 ERP 행사 일정에서 확인하세요.`);
+  error.code = UNKNOWN_SAVE_OUTCOME; error.itineraryMismatch = true;
+  return error;
+}
+
 /** Shared strict copy verification; no write authorization or transport assertion. */
 export function verifyCopiedScheduleReadback(event, source) {
   try {
     const checked=assertSourceSchedule(source, source?.productId, source?.scheduleId);
     const copied=assertCopiedSchedule(event,checked);
-    if(sha256Hex(copied.contents)!==source.contentsFingerprint||sha256Hex(copied.images)!==source.imagesFingerprint) fail();
+    if(sha256Hex(copied.contents)!==source.contentsFingerprint) throw itineraryMismatch(copied.contents);
+    if(sha256Hex(copied.images)!==source.imagesFingerprint) fail();
     return {copiedScheduleId:copied.copiedScheduleId};
-  } catch { throw unknown(); }
+  } catch (error) { throw error?.itineraryMismatch?error:unknown(); }
 }
 
 /**

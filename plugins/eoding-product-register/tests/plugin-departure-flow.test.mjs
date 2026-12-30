@@ -152,8 +152,8 @@ async function completedJob(t, options = {}) {
   await runtime.save(job);
   await writeFile(path.join(runtime.directory(id), 'approved-plan.json'), JSON.stringify(bound));
   await cp(path.join(first.root, 'run'), path.join(runtime.directory(id), 'run'), { recursive: true });
-  const linkCards = async () => {
-    await runtime.dayContentsPrepare({ id, dayContents: { days: [{ day: 1, cards: [{ type: 'place', contents: [{ contentId: '134980' }, { contentId: '134981' }] }] }, { day: 2, cards: [{ type: 'place', title: '시내 관광', contents: [{ contentId: '134982' }] }] }] } });
+  const linkCards = async planned => {
+    await runtime.dayContentsPrepare({ id, dayContents: planned ?? { days: [{ day: 1, cards: [{ type: 'place', contents: [{ contentId: '134980' }, { contentId: '134981' }] }] }, { day: 2, cards: [{ type: 'place', title: '시내 관광', contents: [{ contentId: '134982' }] }] }] } });
     const review = await runtime.dayContentsReview({ id });
     await runtime.dayContentsRegister({ id, companyId: review.companyId, accountName: review.accountName, planDigest: review.planDigest, delegation: { explicitUserRequest: true, userInstruction: '일정에 관광지 붙이고 행사도 만들어줘' } });
     await runtime.dayContentsActive?.done;
@@ -225,4 +225,33 @@ test('unfinished cards block the event without consuming its single continuation
   const job = await runtime.load(id); delete job.dayContents; await runtime.save(job);
   await assert.rejects(() => runtime.resume({ id, departure: { create: true, status: '9' } }));
   assert.equal((await runtime.resume({ id, departure })).status, 'ready-for-review');
+});
+
+const withHotels = () => ({ contents: [{ type: 'hotel', key: 'new-hotel', name: '가상 A&B 호텔', nameEn: 'A&B Hotel', cityLabel: '가상도시(TST)', description: '소개\n가상 호텔입니다.\n\n객실\nTV, 금고', star: 4.5, address: '1 Fixture St', tel: '61-2-000', homepage: 'https://hotel.example/', checkIn: '14:00', checkOut: '11:00', facilities: ['와이파이', '세탁소'], roomItems: ['TV', '금고'], images: ['image-1'] }, { type: 'hotel', key: 'other-hotel', name: '다른 가상 호텔', cityLabel: '가상도시(TST)', description: '소개', star: 4 }], days: [{ day: 1, cards: [{ type: 'place', contents: [{ contentId: '134980' }] }], hotels: ['new-hotel', 'other-hotel'] }] });
+
+test('planned hotels are created, linked before the event and proven in its copied itinerary', { timeout: 120000 }, async t => {
+  const { first, runtime, id, linkCards, addEvent } = await completedJob(t);
+  await linkCards(withHotels());
+  const before = kinds(first); assert.deepEqual(before.slice(-6), ['season', 'upload', 'hotel', 'hotel', 'day-cards', 'day-hotels']);
+  assert.deepEqual((await runtime.load(id)).dayContents.result.days[0].hotels.contentIds, ['50001', '50002']);
+  const event = await addEvent();
+  assert.equal(event.job.result?.finalCheck, 'verified', JSON.stringify(event.job.failure));
+  assert.deepEqual(kinds(first), [...before, 'departure']);
+  const { copied } = first.departureServer.backend.records.get(event.job.result.departure.eventId);
+  assert.deepEqual(copied.contents.map(item => [item.contents_id, item.confirm]), [[134980, 0], [50001, 0], [50002, 0]]);
+});
+test('an event that did not receive the planned hotels is reported clearly and never as verified', { timeout: 120000 }, async t => {
+  const { first, linkCards, addEvent } = await completedJob(t, { copyCards: cards => cards.filter(card => card.typeId !== 2) });
+  await linkCards(withHotels());
+  const event = await addEvent();
+  assert.equal(first.departureServer.createPosts, 1);
+  assert.notEqual(event.job.result?.finalCheck, 'verified'); assert.doesNotMatch(event.job.status, /^completed/);
+  assert.match(event.job.failure.message, /호텔이 상품 일정과 다릅니다\(행사 일정의 호텔: 없음\)/);
+});
+test('a hotel confirmed or added in ERP after linking blocks the event before any write', { timeout: 120000 }, async t => {
+  const { first, linkCards, addEvent } = await completedJob(t);
+  await linkCards(withHotels());
+  first.server.state.cards.find(card => card.typeId === 2).contents[0].confirm = 1;
+  const event = await addEvent();
+  assert.equal(first.departureServer.createPosts, 0); assert.doesNotMatch(event.job.status, /^completed/);
 });

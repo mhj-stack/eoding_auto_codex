@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { resolveContents, runContents } from '../src/content-execution.mjs';
+import { listedName, resolveContents, runContents } from '../src/content-execution.mjs';
 import { validateContentPlan } from '../src/content-plan.mjs';
 
 const items = count => validateContentPlan(Array.from({ length: count }, (_, i) => ({ type: 'place', key: `place-${i}`, name: `가상 장소 ${i}`, cityLabel: '가상도시(TST)', description: '사용자가 준 가상 설명' })));
@@ -220,4 +220,10 @@ test('a lost create response is reported as failed and the next run reconciles i
   assert.equal(done.contents.completedCount, 2);
   assert.equal(erp.stats().posts, 2);
   assert.equal(erp.records.size, 2);
+});
+
+test('hotel list names are read out of their link while other types stay as returned', () => {
+  assert.equal(listedName('hotel', '<a href="/contents/hotel/1/change/">A&amp;B &#39;가상&#39; &#x26; 호텔</a>'), "A&B '가상' & 호텔");
+  assert.equal(listedName('hotel', '가상 호텔'), '가상 호텔');
+  assert.equal(listedName('place', '<b>가상</b>'), '<b>가상</b>');
 });
