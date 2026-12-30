@@ -13,7 +13,7 @@ import { readProductOnlyIdentity, startProductOnlyLauncher, validateProductOnlyL
 import { createProductOnlyAdapters } from './product-only-adapters.mjs';
 import { readPublicImage, imageMime, shrinkImage, LIMIT, SOURCE_LIMIT } from './plugin-image.mjs';
 import { chromium } from 'playwright';
-import { validateOmissions, validateSourceSections, validateExcludeImages, packageCompleteness, packageNotices, contentPhotoQuestions, fitCompleteness } from './content-completeness.mjs';
+import { validateOmissions, validateSourceSections, validateExcludeImages, packageCompleteness, packageNotices, contentPhotoQuestions, contentTextQuestions, fitCompleteness } from './content-completeness.mjs';
 import { flightPreflight, searchQueryPreflight, sourceQuality, workflowTiming, changeWait } from './plugin-workflow.mjs';
 import { scopeFor } from './product-only-review.mjs';
 import { resumeCheckpoint } from './plugin-resume.mjs';
@@ -651,7 +651,7 @@ export class ProductImportPlugin {
       const items = validateContentPlan(contents, { imageIds: new Set(cardImages(job).map(image => image.id)) });
       assertCardsAllowed(job, items);
       const accepted = validateOmissions(omissions);
-      failQuestions(contentPhotoQuestions({ source: job.source, items, omissions: accepted }));
+      failQuestions([...contentPhotoQuestions({ source: job.source, items, omissions: accepted }), ...contentTextQuestions({ source: job.source, items, omissions: accepted })]);
       job.contents = { status: 'ready-for-review', items, ...(accepted.length ? { omissions: accepted } : {}), preparedAt: new Date().toISOString() };
       await this.save(job);
       return { id, status: 'ready-for-review', count: items.length, quality: contentQuality(items), withoutPhotos: items.filter(item => !item.images.length).map(item => item.name) };
@@ -735,7 +735,7 @@ export class ProductImportPlugin {
         plan.target = { productId: String(target.productId), scheduleId: String(target.scheduleId) };
       }
       const accepted = validateOmissions(omissions);
-      failQuestions(contentPhotoQuestions({ source: job.source, items: plan.contents, omissions: accepted }));
+      failQuestions([...contentPhotoQuestions({ source: job.source, items: plan.contents, omissions: accepted }), ...contentTextQuestions({ source: job.source, items: plan.contents, omissions: accepted })]);
       job.dayContents = { status: 'ready-for-review', plan, ...(accepted.length ? { omissions: accepted } : {}), preparedAt: new Date().toISOString() };
       await this.save(job);
       return { id, status: 'ready-for-review', target: plan.target, days: plan.days.length, cards: plan.days.reduce((sum, day) => sum + day.cards.length, 0), newContentCandidates: plan.contents.map(item => item.name), withoutPhotos: plan.contents.filter(item => !item.images.length).map(item => item.name), notice: job.result?.departure?.eventId ? `이 작업은 행사 ${job.result.departure.eventId}을(를) 이미 만들었습니다. 카드는 상품 일정에만 추가되고 그 행사에는 들어가지 않습니다.` : '카드는 상품 일정에 추가됩니다. 이미 만든 행사에는 들어가지 않으므로 행사는 카드를 완료한 뒤 만드세요.' };

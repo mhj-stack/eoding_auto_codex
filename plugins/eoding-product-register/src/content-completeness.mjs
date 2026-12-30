@@ -2,7 +2,7 @@
 import { referenceBlocks, withTrailingImages } from './reference-blocks.mjs';
 
 const fail = message => { throw new Error(message); };
-const OMITTABLE = /^(?:photos|gallery|detail|sections|point|layout|guide|photo:[a-z0-9-]{1,40})$/;
+const OMITTABLE = /^(?:photos|gallery|detail|sections|point|layout|guide|intro|shopping|(?:photo|text):[a-z0-9-]{1,40})$/;
 const UNRELATED = /후기|리뷰|추천\s*상품|함께\s*본|다른\s*고객|연관\s*상품/;
 const squash = value => String(value ?? '').replace(/\([^)]*\)|\[[^\]]*\]/g, '').replace(/[^0-9A-Za-z가-힣]/g, '').toLowerCase();
 
@@ -11,7 +11,7 @@ export function validateOmissions(input) {
   if (!Array.isArray(input) || input.length > 60) fail('omissions는 60개 이하의 배열이어야 합니다.');
   const items = input.map((entry, index) => {
     if (!entry || typeof entry !== 'object' || Array.isArray(entry) || Object.keys(entry).sort().join(',') !== 'item,reason') fail(`omissions[${index}]는 {item, reason}만 받습니다.`);
-    if (typeof entry.item !== 'string' || !OMITTABLE.test(entry.item)) fail(`omissions[${index}].item은 photos/gallery/detail/sections/point/layout/guide/photo:<콘텐츠 key> 중 하나입니다.`);
+    if (typeof entry.item !== 'string' || !OMITTABLE.test(entry.item)) fail(`omissions[${index}].item은 photos/gallery/detail/sections/point/layout/guide/intro/shopping/photo:<콘텐츠 key>/text:<콘텐츠 key> 중 하나입니다.`);
     if (typeof entry.reason !== 'string' || entry.reason.trim().length < 5 || entry.reason.length > 300) fail(`omissions[${index}].reason에 원문에서 확인한 이유를 5~300자로 적으세요.`);
     return { item: entry.item, reason: entry.reason.trim() };
   });
@@ -174,10 +174,16 @@ export function packageNotices({ source, registration }) {
   return leader === true || (leader === undefined && statements(source, LEADER).yes) ? ['인솔자 있음은 자동으로 저장하지 않습니다. 등록이 끝나면 ERP 상품의 상세정보 > 여행참조정보에서 인솔자를 직접 체크하도록 사용자에게 알리세요.'] : [];
 }
 
+/** The grey intro box on the homepage: one sentence is too thin for a real product page. */
+const INTRO_LENGTH = 150;
 export function packageCompleteness({ source, images = [], registration, omissions = [], requested = [], sourceSections = [], excludeImages = [] }) {
   const omitted = new Set(omissions.map(entry => entry.item)), questions = photoQuestion(source, images, omitted, requested);
   const excluded = new Set(excludeImages.map(entry => entry.id)), kept = images.filter(image => !excluded.has(image.id));
   if (!registration?.display?.fields?.short_description?.trim?.()) questions.push({ field: 'registration.display.fields.short_description', message: '한줄설명(short_description)이 비어 있습니다. 원문의 핵심 특징을 한 문장으로 넣으세요.' });
+  const introLength = (registration?.display?.fields?.product_description ?? '').trim().length;
+  if (!omitted.has('intro') && sourceLength(source) >= 2000 && introLength < INTRO_LENGTH) questions.push({ field: 'registration.display.fields.product_description', message: `상품 설명(product_description)이 ${introLength}자입니다. 한줄설명 아래 회색 상자에 나오는 소개글입니다. 여행 성격과 이동, 대표 관광지에서 하는 일, 숙소와 식사, 어울리는 여행자를 원문 사실로 3~5문장(200~400자) 쓰세요. 없는 내용은 지어내지 않습니다. 원문에 쓸 내용이 정말 적으면 omissions에 intro와 이유를 적으세요.` });
+  const visits = Number(registration?.content?.detail?.shoppingCount ?? 0);
+  if (!omitted.has('shopping') && visits > 0 && !registration?.content?.detail?.shopping?.length) questions.push({ field: 'registration.content.detail.shopping', message: `쇼핑 ${visits}회인데 쇼핑센터가 하나도 없습니다. 이대로면 홈페이지에서 쇼핑정보를 눌렀을 때 빈 화면이 나옵니다. 원문의 접힌 "쇼핑센터정보" 탭까지 열어 이름·품목·소요시간·환불 조건을 detail.shopping에 넣으세요. 다 열어 봐도 쇼핑센터 정보가 없을 때만 omissions에 shopping과 이유를 적고 사용자에게 알리세요.` });
   const gallery = Math.min(3, kept.length, photoCandidates(source).length), shown = registration?.display?.images?.length ?? 0;
   if (!omitted.has('gallery') && shown < gallery) questions.push({ field: 'registration.display.images', message: `대표 이미지(썸네일·갤러리)가 ${shown}장입니다. 모은 사진 중 ${gallery}장 이상을 넣으세요.` });
   const length = sourceLength(source);
@@ -204,6 +210,35 @@ export function contentPhotoQuestions({ source, items, omissions = [] }) {
   });
 }
 
+/** Prose the source prints right under a line that is exactly this name, up to the next entry. */
+function sourceIntroduction(texts, name, names) {
+  return texts.reduce((best, text) => {
+    const lines = text.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+    lines.forEach((line, start) => {
+      if (squash(line) !== name) return;
+      const found = [];
+      for (let at = start + 1; at < lines.length && at <= start + 12; at++) {
+        if (names.has(squash(lines[at])) || lines[at + 1] === '상세보기' || /^(?:조식|중식|석식)(?:\s|\(|$)/.test(lines[at]) || UNRELATED.test(lines[at])) break;
+        if (lines[at].length >= 30 && !lines[at].startsWith('*')) found.push(lines[at]);
+      }
+      if (found.join('').length > best.join('').length) best = found;
+    });
+    return best;
+  }, []);
+}
+
+/** New contents whose text keeps much less than the source says about the same name. */
+export function contentTextQuestions({ source, items, omissions = [] }) {
+  const omitted = new Set(omissions.map(entry => entry.item)), names = new Set(items.map(item => squash(item.name)).filter(Boolean));
+  const texts = [source?.evidence?.text, ...(source?.supplements ?? []).map(item => item.text), ...workbookRows(source).map(row => row.join('\n'))].filter(value => typeof value === 'string');
+  return items.filter(item => !omitted.has('text:' + item.key)).flatMap(item => {
+    const name = squash(item.name), found = name.length < 2 ? [] : sourceIntroduction(texts, name, names), length = found.join('').length;
+    const written = (item.description ?? '').trim().length;
+    if (length < 80 || written >= Math.min(Math.round(length * 0.7), 200)) return [];
+    return [{ field: `contents.${item.key}.description`, message: `"${item.name}" 설명이 ${written}자인데 원문에는 ${length}자가 있습니다. 위치·특징·볼거리·유래·이용 안내를 빠뜨리지 말고 다시 쓰세요. 원문: ${found.join(' ').slice(0, 400)} (옮기면 안 되는 내용이라 짧은 것이면 omissions에 text:${item.key}와 이유를 적으세요.)` }];
+  });
+}
+
 export function fitCompleteness({ source, images = [], places, omissions = [], requested = [] }) {
-  return [...photoQuestion(source, images, new Set(omissions.map(entry => entry.item)), requested), ...contentPhotoQuestions({ source, items: places, omissions })];
+  return [...photoQuestion(source, images, new Set(omissions.map(entry => entry.item)), requested), ...contentPhotoQuestions({ source, items: places, omissions }), ...contentTextQuestions({ source, items: places, omissions })];
 }

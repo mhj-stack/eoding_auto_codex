@@ -121,7 +121,7 @@ test('workbook cells are checked like page text', () => {
   assert.deepEqual(ask([['상품 POINT', '노쇼핑'], ['포함 사항', '항공']]), ['sourceSections', 'registration.content.elements']);
   assert.deepEqual(ask([['현지가이드', '있음'], ['성인 요금', 500000]]), ['registration.content.detail.localGuide']);
   assert.deepEqual(ask([['현지가이드', '있음']], { localGuide: true }), []);
-  assert.deepEqual(ask([['가'.repeat(2000)]]), ['registration.content.elements', 'sourceSections']);
+  assert.deepEqual(ask([['가'.repeat(2000)]]), ['registration.display.fields.product_description', 'registration.content.elements', 'sourceSections']);
   const cached = { evidence: { worksheets: [{ pages: [{ rows: [{ cells: [{ value: null, cachedValue: '상품 특징' }] }] }] }] } };
   assert.equal(packageCompleteness({ source: cached, registration: { display: { fields: { short_description: 'x' } } } }).length, 1);
 });
