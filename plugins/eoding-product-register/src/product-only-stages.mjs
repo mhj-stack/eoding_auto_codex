@@ -1,4 +1,5 @@
 import {isDeepStrictEqual as same} from 'node:util';
+import { nativeMeal } from './meal-types.mjs';
 import {createProductLowLevelAdapters} from './product-execution.mjs';
 import {createProductOnlyApprovalBinding} from './product-only-execution.mjs';
 import {validateProductImport} from './product-import-scope.mjs';
@@ -111,7 +112,7 @@ export function createProductOnlyStageAdapters({identity,authorizeWrite,record,b
      return {...day,productId:String(day.productId),scheduleId:String(day.scheduleId)};
     });
     if(!Array.isArray(dayPrepared)||dayPrepared.length!==days.length)fail('Saved day preparation coverage changed');
-    const {productId:ignoredProductId,...expectedBasic}=nativeBasic,mealTypes=new Map([['불포함','16'],['호텔식','2'],['한식','5'],['현지식','3']]);
+    const {productId:ignoredProductId,...expectedBasic}=nativeBasic;
     for(const [index,prepared]of dayPrepared.entries()){
      const approved=plan.itinerary[index],expected=prepared?.expected,before=prepared?.before;
      if(!expected||!before||expected.day!==approved.day)fail('Saved day preparation coverage differs from approval');
@@ -121,8 +122,8 @@ export function createProductOnlyStageAdapters({identity,authorizeWrite,record,b
      if(!same(expected.details,[{type:'7',newStep:true,title:approved.title,short:'',description:approved.description}])||expected.title!==null&&expected.title!==approved.title)fail('Saved day prepared content differs from approval');
      if(!same(Object.keys(expected.meals??{}).sort(),['breakfast','dinner','lunch']))fail('Saved native meal preparation changed');
      for(const kind of ['breakfast','lunch','dinner']){
-      const meal=expected.meals[kind],source=approved.meals[kind];
-      if(!same(Object.keys(meal??{}).sort(),['text','type'])||!id(meal.type)||(meal.type==='17'?meal.text!==source:meal.text!==''||mealTypes.get(source)!==meal.type))fail('Saved native meal differs from approval');
+      const meal=expected.meals[kind],native=nativeMeal(approved.meals[kind]);
+      if(!same(meal,{type:String(native.type),text:native.text}))fail('Saved native meal differs from approval');
      }
     }
     if(dayPrepared[0].before.tree?.length!==days.length||dayPrepared[0].before.contentsFingerprint!==digest([])||dayPrepared[0].before.imagesFingerprint!==digest([]))fail('Saved initial itinerary baseline is not empty');

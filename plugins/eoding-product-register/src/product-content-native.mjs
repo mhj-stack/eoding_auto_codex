@@ -1,4 +1,5 @@
 import { prepareReferencePicker } from './reference-picker.mjs';
+import {referenceBlocks,withTrailingImages,nativeReference} from './reference-blocks.mjs';
 import {isDeepStrictEqual as same} from 'node:util';
 import {createHash} from 'node:crypto';
 import {parseDisplayMultipart,readDisplayImageState,prepareExistingDisplayImages,prepareExistingReferenceImage,storedImageName,validateDisplayImages} from './display-image.mjs';
@@ -80,13 +81,16 @@ export function expectedDetail(before,detail,shoppingIds=[]){
   const out=copy(before);
   for(const key of ['1','2','3','4'])if(before[key]?.etc!=='[]')fail('Existing native detail rows require reconciliation');
   for(const [id,key] of [['1','include'],['2','exclude']]){out[id].etc=JSON.stringify(detail[key].map(row=>({value:'Direct',label:row.name,remark:row.description})));if(detail[key+'Note']!==undefined){if(before[id].etc2!=='')fail('Existing native detail note');out[id].etc2=detail[key+'Note'];}}
-  out['3'].etc=JSON.stringify(detail.information.map(content=>({content})));out['4'].etc=JSON.stringify(detail.mainPoints.map(content=>({content})));if(!out['8'])fail('Missing native shopping baseline');out['8'].etc5=detail.shoppingCount;if(shoppingIds.length){if(before['8'].etc!=='[]')fail('Existing native shopping rows require reconciliation');out['8'].etc=shoppingRows(shoppingIds);}return out;
+  out['3'].etc=JSON.stringify(detail.information.map(content=>({content})));out['4'].etc=JSON.stringify(detail.mainPoints.map(content=>({content})));if(!out['8'])fail('Missing native shopping baseline');out['8'].etc5=detail.shoppingCount;if(shoppingIds.length){if(before['8'].etc!=='[]')fail('Existing native shopping rows require reconciliation');out['8'].etc=shoppingRows(shoppingIds);}
+  // 여행참조정보 > 현지가이드: the checked box is stored as '0'; unchecked stays ''.
+  if(detail.localGuide!==undefined){if(before['10']?.etc2!=='')fail('Existing native guide information requires reconciliation');if(detail.localGuide)out['10'].etc2='0';}
+  return out;
 }
-function expectedReference(before,reference,images=[]){
+export function expectedReference(before,reference,uploads=[]){
   if(!Array.isArray(before)||before.length!==1||before[0]?.type!=='15'||before[0].etc2!=='[]'||!Array.isArray(before[0].image_group)||before[0].image_group.length)fail('Existing native reference content requires reconciliation');
-  const out=copy(before),elements=reference.elements.map(e=>({type:Number(e.type),contents:String(e.type)==='3'?e.text:[{detail:e.text,font_color:'0',bold_flag:'0'}]}));
-  if(images.length){elements.push({type:4,contents:1});out[0].image_group=[{group_id:1,image_list:images.map(x=>({image_id:x.id,image_url:''}))}];out[0].image_append_yn='Y';}
-  out[0].etc2=JSON.stringify(elements);return out;
+  const out=copy(before),ids=(reference.images??[]).map(x=>x.sha256),parsed=referenceBlocks(reference.elements,new Set(ids),reference.galleryOnly);
+  const native=nativeReference(uploads.length?withTrailingImages(parsed,ids):parsed.blocks,id=>uploads[ids.indexOf(id)]?.id??fail('Reference image has no upload receipt'));
+  out[0].etc2=native.etc2;if(native.image_group.length){out[0].image_group=native.image_group;out[0].image_append_yn='Y';}return out;
 }
 async function payload(req,upload=false){
   const ct=req.headers()['content-type']??'';
@@ -139,25 +143,28 @@ export async function applyNativeProductContent(page,args){
     try{const data=await payload(req,p.url===target.endpoints.upload);await assertIdentity();if(p.expected&&!same(data.body,p.expected))fail('Native content payload differs from approved delta');
       if(!p.forward){await route.abort();p.resolve(data);return;}
       if(!sameCsrfChannels(p.csrf,data.csrf))fail('Native content CSRF changed');
-      const permit=await beforeWrite({key:p.key,target:copy(target),url:p.url,payload:copy(data.body)});if(permit?.durable!==true)fail('Durable beforeWrite callback refused');await assertIdentity();await record({phase:'attempt',key:p.key,target:copy(target),url:p.url});forwarded++;await route.fallback();p.resolve(data);
+      const permit=await beforeWrite({key:p.key,target:copy(target),url:p.url,payload:copy(p.approved??data.body)});if(permit?.durable!==true)fail('Durable beforeWrite callback refused');await assertIdentity();await record({phase:'attempt',key:p.key,target:copy(target),url:p.url});forwarded++;await route.fallback(p.approved?{postData:JSON.stringify(p.approved)}:undefined);p.resolve(data);
     }catch(e){failed=true;await route.abort().catch(()=>{});p.reject(e);}
   };
   await page.context().route('**/*',guard);
   const tab=async key=>{await page.waitForLoadState('load',{timeout:timeoutMs});const link=page.locator(`a[href="#${key}"]`);if(await link.count()===1)await link.click();await page.locator({base:'#homepage_post',detail:'#include',productreference:'#reference_form'}[key]).waitFor({state:'visible',timeout:timeoutMs});await assertIdentity();};
-  const capture=async(key,url,selector,{expected,forward=false,csrf=null}={})=>{
+  const capture=async(key,url,selector,{expected,forward=false,csrf=null,approved}={})=>{
     if(failed)fail('Native content blocked after an earlier failure');await assertIdentity();let timer;
-    const packet=new Promise((resolve,reject)=>{timer=setTimeout(()=>reject(Error('Native payload capture timed out')),timeoutMs);pending={key,url,expected,forward,csrf,used:false,resolve,reject};});packet.catch(()=>{});
+    const packet=new Promise((resolve,reject)=>{timer=setTimeout(()=>reject(Error('Native payload capture timed out')),timeoutMs);pending={key,url,expected,forward,csrf,approved,used:false,resolve,reject};});packet.catch(()=>{});
     const response=forward?page.waitForResponse(r=>r.request().method()==='POST'&&r.url()===url,{timeout:timeoutMs}).catch(()=>null):null;
     try{if(typeof selector==='function')await selector();else await page.locator(selector).click({timeout:timeoutMs});const data=await packet;if(failed)fail('Unexpected ERP mutation blocked');if(response){const r=await response;if(!r?.ok())fail('Native save outcome unknown');completed.push(key);data.response=r;}return data;}
     finally{clearTimeout(timer);pending=null;}
   };
-  const save=async(key,url,selector,expected)=>{
+  const save=async(key,url,selector,expected,approved)=>{
     // Tabs and upload modals may carry independently masked CSRF values/channels.
     // Probe the final approved payload in this exact current control, then bind
     // its single forwarded request to that immediately preceding capture.
     const prepared=await capture(key+'-prepared',url,selector,{expected});
-    return capture(key,url,selector,{expected,forward:true,csrf:prepared.csrf});
+    return capture(key,url,selector,{expected,forward:true,csrf:prepared.csrf,approved});
   };
+  const {rich}=referenceBlocks(args.reference.elements,new Set(args.reference.images.map(x=>x.sha256)),args.reference.galleryOnly);
+  // The page posts only the uploaded photos for rich layouts (see the reference save below).
+  const pageReference=rich?{...args.reference,elements:[],galleryOnly:[]}:args.reference;
   try{
     cdp=await page.context().newCDPSession(page);await cdp.send('Network.enable');await cdp.send('Network.setCacheDisabled',{cacheDisabled:true});await cdp.send('Network.setBypassServiceWorker',{bypass:true});
     if(reconciledUpload){
@@ -169,19 +176,20 @@ export async function applyNativeProductContent(page,args){
     await tab('base');const base=await capture('display-baseline',target.endpoints.display,target.controls.displaySave);
     const imageBaseline=(approvedImages.length||useUploads)?await readDisplayImageState(page):null;if(imageBaseline?.images.length)fail('Native display image baseline is not empty');
     await tab('detail');const detailBase=await capture('detail-baseline',target.endpoints.detail,target.controls.detailSave);let detailExpected=args.reconciledDetail?copy(args.reconciledDetail):expectedDetail(detailBase.body,args.detail);
+    const guide=page.locator('input[name="tour-guide-info"][value="0"]');if(args.detail.localGuide===true&&!args.reconciledDetail&&await guide.count()!==1)fail('Missing or ambiguous native local guide control');
     if(args.reconciledDetail){
       if(!same(detailBase.body,detailExpected))fail('Reconciled detail changed before media continuation');
-      const blank=copy(detailExpected);for(const key of ['1','2','3','4'])blank[key].etc='[]';for(const key of ['1','2'])blank[key].etc2='';
+      const blank=copy(detailExpected);for(const key of ['1','2','3','4'])blank[key].etc='[]';for(const key of ['1','2'])blank[key].etc2='';if(args.detail.localGuide===true&&blank['10'])blank['10'].etc2='';
       const reconciledShopping=shoppingPlan.length?parseNativeJson(detailExpected['8']?.etc??'[]').map(row=>String(row?.id)):[];if(reconciledShopping.length!==shoppingPlan.length)fail('Reconciled shopping rows differ from the approved plan');if(shoppingPlan.length)blank['8'].etc='[]';
       if(!same(expectedDetail(blank,args.detail,reconciledShopping),detailExpected))fail('Reconciled detail differs from the approved content');
       await record({phase:'detail-reconciled',target:copy(target),payload:copy(detailExpected)});
     }
-    await tab('productreference');const referenceBase=await capture('reference-baseline',target.endpoints.reference,target.controls.referenceSave);let referenceExpected=expectedReference(referenceBase.body,args.reference);
+    await tab('productreference');const referenceBase=await capture('reference-baseline',target.endpoints.reference,target.controls.referenceSave);let referenceExpected=expectedReference(referenceBase.body,pageReference);
     let referencePicker;
-    if(args.reference.elements.length||args.reference.images.length){
+    if(pageReference.elements.length||args.reference.images.length){
       const add=page.locator('#add_reference_element');
       if(await add.count()!==1||!await add.isVisible()||!await add.isEnabled())fail('Unsupported native reference picker; no content writes forwarded');
-      const types=[...new Set([...args.reference.elements.map(e=>String(e.type)),...(args.reference.images.length?['4']:[])])];
+      const types=[...new Set([...pageReference.elements.map(e=>String(e.type)),...(args.reference.images.length?['4']:[])])];
       referencePicker=await prepareReferencePicker(page,types,timeoutMs);
     }
     await tab('base');for(const [name,value] of Object.entries(args.display.fields)){const f=page.locator(`#homepage_post [name="${name}"]`);if(await f.count()!==1)fail('Missing native display field');await f.fill(value);}
@@ -208,6 +216,7 @@ export async function applyNativeProductContent(page,args){
     if(shoppingIds.length)detailExpected=expectedDetail(detailBase.body,args.detail,shoppingIds);
     await tab('detail');for(const id of ['include','exclude','information','main-point']){const rows=args.detail[id==='main-point'?'mainPoints':id];if(await page.locator(`#${id} tbody input`).count())fail('Native detail is not empty');for(const value of rows){await page.locator(`button.row-add[data-target="${id}"]`).click();const inputs=page.locator(`#${id} tbody tr`).last().locator('input');if(id==='include'||id==='exclude'){if(await inputs.count()!==2)fail('Unexpected native detail row');await inputs.nth(0).fill(value.name);await inputs.nth(1).fill(value.description);}else await inputs.fill(value);}}
     for(const key of ['include','exclude'])if(args.detail[key+'Note']!==undefined)await page.locator(`#${key} textarea`).fill(args.detail[key+'Note']);await page.locator('#id_real_shopping_count').fill(args.detail.shoppingCount);
+    if(args.detail.localGuide===true){await guide.evaluate(input=>{if(!input.checked)input.click();});if(!await guide.isChecked())fail('Native local guide control was not checked');}
     if(shoppingIds.length){
       const rows=shoppingIds.map((id,i)=>({id,name:shoppingPlan[i].name,refund:REFUND[shoppingPlan[i].refund].text}));
       const inserted=await page.evaluate(rows=>{const body=document.querySelector('#shopping-info tbody');if(!body||body.querySelectorAll('tr:not(.empty)').length)return false;body.querySelector('.empty')?.remove();rows.forEach((row,i)=>{const tr=document.createElement('tr');[String(i+1),row.id,row.name,row.refund].forEach((text,c)=>{const td=document.createElement('td');td.textContent=text;if(c===1){td.className='shopping-id';td.style.display='none';}if(c===2)td.className='td-left td-truncate';tr.append(td);});const del=document.createElement('td');const button=document.createElement('button');button.type='button';button.className='btn table_btn row-remove';button.textContent='삭제';del.append(button);tr.append(del);body.append(tr);});return true;},rows);
@@ -215,7 +224,7 @@ export async function applyNativeProductContent(page,args){
     }
     await save('detail',target.endpoints.detail,target.controls.detailSave,detailExpected);
     }
-    await tab('productreference');await prepareNativeReferenceText(page,args.reference.elements,referencePicker,timeoutMs);
+    await tab('productreference');await prepareNativeReferenceText(page,pageReference.elements,referencePicker,timeoutMs);
     if(args.reference.images.length){
       await referencePicker.choose('4');await page.locator('#add_reference_element').click();const control=page.locator('#reference_body .control[data-type="4"]').last();await control.waitFor({state:'visible',timeout:timeoutMs});
       for(const source of args.reference.images){
@@ -234,9 +243,13 @@ export async function applyNativeProductContent(page,args){
         if(proof?.sha256!==source.sha256||proof.tenantId!==tenant.companyId||proof.src!==receipt.src)fail('Native uploaded image evidence mismatch');
         const picture=control.locator(`.tr_image_list[data-id="${receipt.id}"] img`);await picture.waitFor({state:'visible',timeout:timeoutMs});if(await picture.count()!==1||await picture.getAttribute('src')!==receipt.src)fail('Native upload attached to wrong control');await modal.waitFor({state:'hidden',timeout:timeoutMs});uploads.push(receipt);
       }
-      referenceExpected=expectedReference(referenceBase.body,args.reference,uploads);
+      referenceExpected=expectedReference(referenceBase.body,pageReference,uploads);
     }
-    await save('reference',target.endpoints.reference,target.controls.referenceSave,referenceExpected);
+    // Lists, colors and several photo groups are never typed into the page. Its own save request must first
+    // match the baseline plus the uploaded photos exactly; only its body is then replaced by the approved layout.
+    const approvedReference=rich?expectedReference(referenceBase.body,args.reference,uploads):undefined;
+    await save('reference',target.endpoints.reference,target.controls.referenceSave,referenceExpected,approvedReference);
+    if(rich)referenceExpected=approvedReference;
     if(useUploads){await tab('base');for(const [name,value] of Object.entries(args.display.fields))await page.locator(`#homepage_post [name="${name}"]`).fill(value);await prepareExistingDisplayImages(page,{images:displayUploads(uploads),companyId:tenant.companyId,query:args.display.imageQuery,fallbackQueries:displayUploads(uploads).map(receipt=>storedImageName(receipt.src))});displayExpected.image_sort=JSON.stringify({images:displayUploads(uploads).map(x=>x.id)});await save('display',target.endpoints.display,target.controls.displaySave,displayExpected);}
     const expected={target:copy(target),display:copy(args.display),detail:copy(args.detail),reference:copy(args.reference),uploads,payloads:{display:displayExpected,detail:detailExpected,reference:referenceExpected}};
     // Reload from the server, then capture native serialization with every POST aborted.

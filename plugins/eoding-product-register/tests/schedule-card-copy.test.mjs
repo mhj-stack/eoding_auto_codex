@@ -29,4 +29,11 @@ test('excluded cards must match their receipts exactly', async () => {
   assert.notEqual(all.contentsFingerprint, bare.contentsFingerprint);
   for (const wrong of [{ day: 2 }, { typeId: 8 }, { detailId: '13' }, { contentIds: ['81', '80'] }, { contentIds: ['80'] }]) await assert.rejects(snapshot([{ ...card, ...wrong }]), /changed/);
   await assert.rejects(snapshot([card, card]), /changed/);
+  // Planned hotels sit in the day's own slot: their links are left out but the row stays.
+  payload.contents.push(content(12, 504, 70), content(12, 505, 71));
+  const hotels = { day: 1, typeId: 2, detailId: '12', contentIds: ['71', '70'] }, without = await snapshot([card, hotels]);
+  assert.deepEqual([without.tree, without.contentsFingerprint], [bare.tree, bare.contentsFingerprint]);
+  for (const wrong of [{ contentIds: ['70', '72'] }, { contentIds: ['70', '71', '72'] }, { day: 2 }, { detailId: '11' }]) await assert.rejects(snapshot([card, { ...hotels, ...wrong }]), /changed/);
+  assert.notEqual((await snapshot([card, { ...hotels, contentIds: ['70'] }])).contentsFingerprint, bare.contentsFingerprint);
+  payload.contents.at(-1).confirm = 1; await assert.rejects(snapshot([card, hotels]), /changed/);
 });

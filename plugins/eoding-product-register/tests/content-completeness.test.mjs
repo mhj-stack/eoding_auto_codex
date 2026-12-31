@@ -4,7 +4,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { chromium } from 'playwright';
-import { photoCandidates, packageCompleteness, contentPhotoQuestions, fitCompleteness, validateOmissions } from '../src/content-completeness.mjs';
+import { photoCandidates, packageCompleteness, contentPhotoQuestions, contentTextQuestions, fitCompleteness, validateOmissions } from '../src/content-completeness.mjs';
 import { shrinkImage, imageMime } from '../src/plugin-image.mjs';
 import { readSource } from '../src/source.mjs';
 import { ProductImportPlugin } from '../src/plugin-runtime.mjs';
@@ -12,7 +12,7 @@ import { png } from './fixtures/product-only-page.mjs';
 
 const photo = (n, more = {}) => ({ url: `https://img.example.com/${n}.jpg`, alt: '사진 ' + n, width: 640, height: 480, ...more });
 const source = (images, text = '짧은 원문') => ({ kind: 'url', evidence: { text, images } });
-const registration = (more = {}) => ({ display: { fields: { short_description: '한 문장 소개' }, images: [{}, {}, {}] }, content: { elements: [{ type: '1', text: '가'.repeat(500) }] }, ...more });
+const registration = (more = {}) => ({ display: { fields: { short_description: '한 문장 소개', product_description: '다'.repeat(150) }, images: [{}, {}, {}] }, content: { elements: [{ type: '1', text: '가'.repeat(500) }] }, ...more });
 const collected = count => Array.from({ length: count }, (_, n) => ({ sourceUrl: `https://img.example.com/${n}.jpg` }));
 
 test('photo candidates ignore icons, logos, reviews, linked products and duplicates', () => {
@@ -24,11 +24,11 @@ test('photo candidates ignore icons, logos, reviews, linked products and duplica
 
 test('package stops when photos, gallery, one-line or detail text are dropped', () => {
   const full = source(Array.from({ length: 24 }, (_, n) => photo(n)), '나'.repeat(4000));
-  assert.deepEqual(packageCompleteness({ source: full, images: collected(10), registration: registration() }), []);
+  assert.deepEqual(packageCompleteness({ source: full, images: collected(10), registration: registration(), omissions: validateOmissions([{ item: 'sections', reason: '나눌 섹션이 없는 원문' }]) }), []);
   const bad = packageCompleteness({ source: full, images: collected(1), registration: { display: { fields: { badge1: 'x' }, images: [] }, content: { elements: [{ type: '1', text: '짧음' }] } } });
-  assert.deepEqual(bad.map(item => item.field), ['images', 'registration.display.fields.short_description', 'registration.display.images', 'registration.content.elements']);
+  assert.deepEqual(bad.map(item => item.field), ['images', 'registration.display.fields.short_description', 'registration.display.fields.product_description', 'registration.display.images', 'registration.content.elements', 'sourceSections']);
   assert.match(bad[0].message, /24장 있는데 1장만/); assert.ok(!bad[0].message.includes('사진 0 ')); assert.match(bad[0].message, /사진 1 /);
-  const omissions = validateOmissions(['photos', 'gallery', 'detail'].map(item => ({ item, reason: '원문 사진이 모두 광고입니다' })));
+  const omissions = validateOmissions(['photos', 'gallery', 'detail', 'sections', 'intro'].map(item => ({ item, reason: '원문 사진이 모두 광고입니다' })));
   assert.deepEqual(packageCompleteness({ source: full, images: collected(1), registration: { display: { fields: { short_description: 'x' }, images: [] } }, omissions }), []);
   // Every photo was tried; duplicates or unreadable ones must not block forever.
   const few = source([photo(0), photo(1), photo(2)]), one = registration({ display: { fields: { short_description: 'x' }, images: [{}] } });
@@ -44,6 +44,35 @@ test('new cards must carry the source photo with the same name', () => {
   const omissions = validateOmissions([{ item: 'photo:hop', reason: '업체 광고 이미지입니다' }]);
   assert.deepEqual(contentPhotoQuestions({ source: src, items: [item('hop', '아일랜드 호핑투어')], omissions }), []);
   assert.equal(fitCompleteness({ source: src, images: [], places: [item('hop', '아일랜드 호핑투어')] }).length, 2);
+});
+
+test('a thin product description stops only a real product page', () => {
+  const ask = (product_description, text, omissions) => packageCompleteness({ source: source([], text), registration: registration({ display: { fields: { short_description: '소개', product_description }, images: [] } }), omissions: [{ item: 'sections', reason: 'x' }, ...(omissions ?? [])] }).map(item => item.field);
+  const field = ['registration.display.fields.product_description'];
+  for (const thin of [undefined, '  ', '가'.repeat(149)]) assert.deepEqual(ask(thin, '나'.repeat(2000)), field);
+  assert.deepEqual(ask('가'.repeat(150), '나'.repeat(2000)), []); assert.deepEqual(ask('짧음', '나'.repeat(1999)), []);
+  assert.deepEqual(ask('짧음', '나'.repeat(2000), validateOmissions([{ item: 'intro', reason: '원문에 소개가 없습니다' }])), []);
+});
+
+test('shopping visits need their shopping centers', () => {
+  const ask = (detail, omissions) => packageCompleteness({ source: source([]), registration: registration({ display: { fields: { short_description: '소개' }, images: [] }, content: { elements: [], detail } }), omissions }).map(item => item.field);
+  assert.deepEqual(ask({ shoppingCount: '3' }), ['registration.content.detail.shopping']); assert.deepEqual(ask({ shoppingCount: '3', shopping: [] }), ['registration.content.detail.shopping']);
+  for (const detail of [{ shoppingCount: '0' }, {}, { shoppingCount: '3', shopping: [{ name: '면세점' }] }]) assert.deepEqual(ask(detail), []);
+  assert.deepEqual(ask({ shoppingCount: '3' }, validateOmissions([{ item: 'shopping', reason: '원문 탭을 모두 열었지만 이름이 없음' }])), []);
+});
+
+test('a card text must keep what the source says under the same name', () => {
+  const long = '산 중턱에 있는 전망대로 세 봉우리와 넓은 계곡을 볼 수 있습니다. '.repeat(3).trim();
+  const text = ['둘째 날', '전망대, 폭포, 마을 ...', '전망대', '상세보기', 'View Point', long, '폭포', '상세보기', '짧은 글', '마을', '상세보기', long.repeat(4), '중식 (현지식)', long].join('\n\n');
+  const item = (key, name, description) => ({ key, name, description }), ask = (items, more = {}) => contentTextQuestions({ source: { evidence: { text } }, items, ...more });
+  const thin = ask([item('view', '전망대', '전망대입니다.'), item('fall', '폭포', '폭포입니다.'), item('none', '없는 곳', '짧음'), item('town', '마을', '가'.repeat(200))]);
+  assert.deepEqual(thin.map(q => q.field), ['contents.view.description']); assert.ok(thin[0].message.includes(`원문에는 ${long.length}자`));
+  assert.deepEqual(ask([item('view', '전망대', '가'.repeat(Math.round(long.length * 0.7)))]), []);
+  assert.equal(ask([item('town', '마을', '가'.repeat(199))]).length, 1);
+  assert.deepEqual(ask([item('view', '전망대', '짧음')], { omissions: validateOmissions([{ item: 'text:view', reason: '광고 문구뿐입니다' }]) }), []);
+  const sheet = { evidence: { worksheets: [{ pages: [{ rows: [{ cells: [{ value: '전망대' }, { value: long }] }] }] }] } };
+  assert.equal(contentTextQuestions({ source: sheet, items: [item('view', '전망대', '짧음')] }).length, 1);
+  assert.deepEqual(fitCompleteness({ source: { evidence: { text } }, places: [{ ...item('view', '전망대', '짧음'), images: [] }] }).map(q => q.field), ['contents.view.description']);
 });
 
 test('omissions need a known item and a real reason', () => {

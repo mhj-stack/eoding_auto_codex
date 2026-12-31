@@ -89,6 +89,14 @@ function savedSeason(state, id) {
  * Install every product-only endpoint on an existing BrowserContext. No request can reach a network.
  * `writes` records only forwarded synthetic persistence; basic creation is deliberately labelled UI-only.
  */
+const escape = value => String(value ?? '').replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;');
+/** Native hotel change form: region selects carry data-init-id, facilities are rows of selects, photos are .image_list. */
+function hotelForm(hotel) {
+  const input = name => `<input name="${name}" value="${escape(hotel[name])}">`, region = name => `<select name="${name}" data-init-id="${hotel[name]}"></select>`;
+  const rows = kind => `<table><tbody id="${kind}_tbody">${JSON.parse(hotel[`fixed_${kind}`]).map(row => `<tr class="fixed_row"><td><select name="fixed_${kind}_row"><option value="1"${row.operating ? ' selected' : ''}>운영</option><option value="0"${row.operating ? '' : ' selected'}>미운영</option></select></td></tr>`).join('')}</tbody></table>`;
+  const images = JSON.parse(hotel.image_sort).new.map(image => `<div class="image_list" data-type="old" data-id="${image.name}"></div>`).join('');
+  return `<form id="hotel_form"><select name="use_flag"><option value="True" selected>사용</option></select>${['name_ko', 'name', 'star', 'star_name', 'check_in', 'check_out', 'address', 'tel', 'homepage'].map(input).join('')}<textarea name="description">\n${escape(hotel.description)}</textarea>${['continent', 'country', 'city'].map(region).join('')}${rows('facility')}${rows('room')}</form>${images}`;
+}
 export async function installProductOnlyFixture(context, { product, dropMediaPersistence = false, dayTitleInput = true } = {}) {
   if (!context || typeof context.route !== 'function') throw new TypeError('A BrowserContext is required');
   const state = { product: productShape(product), addServed: false, basicRecorded: false, schedule: null, days: {}, seasons: [], content: {}, unexpected: [], writes: [] };
@@ -106,6 +114,12 @@ export async function installProductOnlyFixture(context, { product, dropMediaPer
     if (request.method() === 'GET' && url.href === addUrl) { state.addServed = true; return route.fulfill({ contentType: 'text/html', body: basicFixture.replace("/tour/master_product/detail/812345/", `/tour/master_product/${productId}/change/`) + '<script>window.navigate=true</script>' }); }
     if (request.method() === 'GET' && url.pathname === detailUrl.pathname) { if (!state.basicRecorded && state.addServed) { state.basicRecorded = true; writes.push({ kind: 'basic-simulated-ui', url: addUrl }); } return route.fulfill({ contentType: 'text/html', body: pageHtml(state, dayTitleInput) }); }
     if (request.method() === 'GET' && /^\/contents\/place\/\d+\/change\/$/.test(url.pathname)) return route.fulfill({ contentType: 'text/html', body: '<input name="name_ko" value="가상 관광지"><select name="use_flag"><option value="True" selected>Y</option></select>' });
+    if (request.method() === 'GET' && url.pathname.includes('city_in_country')) return route.fulfill({ contentType: 'application/json', body: '{"results":[{"id":"7","parent_id":"8","text":"가상도시(TST)"}]}' });
+    if (request.method() === 'GET' && url.pathname.includes('country_in_continent')) return route.fulfill({ contentType: 'application/json', body: '{"results":[{"id":"8","parent_id":"9","text":"가상국가"}]}' });
+    if (request.method() === 'GET' && url.pathname === '/contents/hotel/') return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ data: (state.hotels ?? []).filter(hotel => hotel.name_ko === url.searchParams.get('name_ko')).map(hotel => ({ id: hotel.id, list_name_ko: `<a href="/contents/hotel/${hotel.id}/change/">${escape(hotel.name_ko)}</a>`, list_city: '가상도시', list_use_flag: 'Y' })) }) });
+    if (request.method() === 'POST' && url.pathname === '/contents/hotel/add/') { (state.hotels ??= []).push({ ...Object.fromEntries(await readMultipart(request)), id: 50001 + state.hotels.length }); writes.push({ kind: 'hotel', url: url.href }); return route.fulfill({ status: 201, contentType: 'application/json', body: '{"url":"/contents/hotel/"}' }); }
+    const hotelChange = /^\/contents\/hotel\/(\d+)\/change\/$/.exec(url.pathname), hotel = hotelChange && state.hotels?.find(item => String(item.id) === hotelChange[1]);
+    if (request.method() === 'GET' && hotel) return route.fulfill({ contentType: 'text/html', body: hotelForm(hotel) });
     if (request.method() === 'GET' && url.pathname === scheduleDetailPath) return route.fulfill({ contentType: 'application/json', body: JSON.stringify(serverDetail(state.product, state.schedule ?? { title: 'Fixture schedule' }, state.days, state.cards)) });
     if (request.method() === 'GET' && url.pathname === '/tour/master_product_season/' && url.search === `?product_id=${productId}&init_flag=False`) return route.fulfill({ contentType: 'text/html', body: seasonList(state) });
     const seasonDetail = /^\/tour\/master_product_season\/([1-9]\d*)\/change\/$/.exec(url.pathname);
@@ -119,11 +133,18 @@ export async function installProductOnlyFixture(context, { product, dropMediaPer
         writes.push({ kind: 'day-cards', url: url.href, body });
         return route.fulfill({ contentType: 'application/json', body: '{"success":true}' });
       }
+      if (body.hotel_dict) {
+        const id = 800000 + body.day * 10; let slot = (state.cards ??= []).find(card => card.id === id);
+        if (!slot) state.cards.push(slot = { id, day: body.day, typeId: 2, contents: [] });
+        for (const item of body.hotel_dict.hotel_list) slot.contents.push({ originId: id * 100 + slot.contents.length, contentsId: item.contents_id, sort: 0, confirm: item.confirm ? 1 : 0 });
+        writes.push({ kind: 'day-hotels', url: url.href, body });
+        return route.fulfill({ contentType: 'application/json', body: '{"success":true}' });
+      }
       state.days[body.day] = body; writes.push({ kind: 'schedule-day', url: url.href, body }); return route.fulfill({ contentType: 'application/json', body: '{}' }); }
     if (request.method() === 'POST' && url.pathname === `/tour/master_product/homepage/${productId}/`) { const values = Object.fromEntries((await readMultipart(request)).filter(([name]) => name !== 'csrfmiddlewaretoken')); if (!dropMediaPersistence) state.content.display = values; writes.push({ kind: 'display', url: url.href, body: values }); return route.fulfill({ contentType: 'application/json', body: '{}' }); }
     if (request.method() === 'POST' && url.pathname === `/tour/master_product_detail/${productId}/change/`) { const body = JSON.parse(request.postData() ?? '{}'); if (!dropMediaPersistence) state.content.detail = body; writes.push({ kind: 'detail', url: url.href, body }); return route.fulfill({ contentType: 'application/json', body: '{}' }); }
     if (request.method() === 'POST' && url.pathname === `/tour/master_product_reference/${productId}/change/`) { const body = JSON.parse(request.postData() ?? '{}'); if (!dropMediaPersistence) state.content.reference = body; writes.push({ kind: 'reference', url: url.href, body }); return route.fulfill({ contentType: 'application/json', body: '{}' }); }
-    if (request.method() === 'POST' && url.pathname === '/contents/image/create_modal/' && url.search === '?managed_flag=false') { const form = await readMultipart(request), file = form.find(([name]) => name === 'pc-image')?.[1]; if (!(file instanceof File)) return route.abort(); writes.push({ kind: 'upload', url: url.href, body: { alt: form.find(([name]) => name === 'alt')?.[1] ?? '', name: file.name, mimeType: file.type, size: file.size, sha256: createHash('sha256').update(Buffer.from(await file.arrayBuffer())).digest('hex') } }); return route.fulfill({ contentType: 'application/json', body: JSON.stringify(image) }); }
+    if (request.method() === 'POST' && url.pathname === '/contents/image/create_modal/' && url.search === '?managed_flag=false') { const form = await readMultipart(request), file = form.find(([name]) => name === 'pc-image')?.[1]; if (!(file instanceof File)) return route.abort(); writes.push({ kind: 'upload', url: url.href, body: { alt: form.find(([name]) => name === 'alt')?.[1] ?? '', name: file.name, mimeType: file.type, size: file.size, sha256: createHash('sha256').update(Buffer.from(await file.arrayBuffer())).digest('hex') } }); return route.fulfill({ status: 201, contentType: 'application/json', body: JSON.stringify(image) }); }
     if (request.method() === 'POST' && url.pathname === '/tour/master_product_season/add/') { const values = Object.fromEntries((await readMultipart(request)).map(([name,value]) => [name, String(value)])); const id = String(50000 + state.seasons.length); state.seasons.push({ ...values, id, product_id: productId, 'outbound-0-depart_time': `${values['outbound-0-depart_time']}:00`, 'return-0-arrive_time': `${values['return-0-arrive_time']}:00` }); writes.push({ kind: 'season', url: url.href, body: values }); return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ season_id: id }) }); }
     state.unexpected.push({ method: request.method(), url: url.href }); return route.abort();
   });

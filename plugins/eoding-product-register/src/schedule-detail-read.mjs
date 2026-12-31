@@ -81,17 +81,23 @@ export function canonicalScheduleContents(contents, tree) {
   });
   return stableJson(links.sort((a, b) => a.day - b.day || a.step - b.step || a.typeId - b.typeId || Number(stableJson(a) > stableJson(b)) - Number(stableJson(a) < stableJson(b))));
 }
-/** Drops exactly the given verified content cards from a detail payload; fails when any of them changed. */
+/**
+ * Drops exactly the given verified content cards from a detail payload; fails when any of them changed.
+ * A type 2 receipt is the day's own hotel slot: only its planned links are dropped and the row stays.
+ */
 function withoutCards(payload, cards) {
-  const removed = new Set();
+  const seen = new Set(), rows = new Set(), links = new Set();
   for (const card of cards) {
-    const detailId = canonicalId(card.detailId, 'content card row ID');
+    const detailId = canonicalId(card.detailId, 'content card row ID'), hotel = card.typeId === 2;
     const row = payload.schedule_tree.find(item => String(item.id) === detailId);
-    const linked = payload.contents.filter(item => String(item.detail_id) === detailId).sort((a, b) => a.detail_sort - b.detail_sort).map(item => String(item.contents_id));
-    if (removed.has(detailId) || !row || row.day !== card.day || row.type_id !== card.typeId || !same(linked, card.contentIds)) fail(`Saved content card ${detailId} changed`);
-    removed.add(detailId);
+    const found = payload.contents.filter(item => String(item.detail_id) === detailId && (!hotel || card.contentIds.includes(String(item.contents_id))));
+    const ids = found.sort((a, b) => a.detail_sort - b.detail_sort).map(item => String(item.contents_id));
+    if (seen.has(detailId) || !row || row.day !== card.day || row.type_id !== card.typeId) fail(`Saved content card ${detailId} changed`);
+    if (hotel ? row.step !== 999 || found.some(item => item.confirm !== 0 && item.confirm !== false) || !same([...ids].sort(), [...card.contentIds].sort()) : !same(ids, card.contentIds)) fail(`Saved content card ${detailId} changed`);
+    seen.add(detailId); if (!hotel) rows.add(row);
+    for (const item of found) links.add(item);
   }
-  return { ...payload, schedule_tree: payload.schedule_tree.filter(row => !removed.has(String(row.id))), contents: payload.contents.filter(item => !removed.has(String(item.detail_id))) };
+  return { ...payload, schedule_tree: payload.schedule_tree.filter(row => !rows.has(row)), contents: payload.contents.filter(item => !links.has(item)) };
 }
 function normalizePayload(payload, productId, scheduleId) {
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) fail('Malformed schedule detail response');

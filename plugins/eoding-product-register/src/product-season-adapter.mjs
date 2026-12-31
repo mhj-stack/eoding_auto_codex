@@ -193,7 +193,14 @@ export async function chooseAjaxSelect(page, control, name, value, label, query)
     // truthy, so explicitly keep waiting; duplicate matches still fail below.
     return exact.length ? exact : null;
   }, { expected: label, loadingClasses: SELECT2_LOADING_CLASSES, resultsId }, { timeout: 3_000 });
-  const exact = await settled.jsonValue();
+  let exact = await settled.jsonValue();
+  // ERP can hold several records under one name. The accepted response lists
+  // them in display order, so the approved value picks the row; the control
+  // value is checked again after the click.
+  if (exact.length > 1) {
+    const rows = ((await completed.json())?.results ?? []).filter(row => row?.text === label);
+    exact = rows.length === exact.length ? exact.filter((_, index) => String(rows[index].id) === value) : [];
+  }
   if (exact.length !== 1) throw new Error(`native Select2 exact result is missing or ambiguous: ${name}`);
   const results = dropdown.locator('.select2-results__option');
   await results.nth(exact[0]).click();

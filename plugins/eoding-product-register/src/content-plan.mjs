@@ -12,12 +12,30 @@ const PAYMENT = Object.freeze({ 현장결제: '1', 여행사결제: '2', 상품�
 const REFUND = Object.freeze({ possible: '1', impossible: '2' });
 export const DEPARTPORTS = Object.freeze({ '인천/서울': '1', 김포: '2', 부산: '3', 대구: '4', 청주: '5', 광주: '6', 제주: '7', 양양: '8', 부산항: '9', 동해항: '10', 인천항: '11', 기타: '12', 무안: '13' });
 
+/** Fixed rows of the native hotel form, in form order: the ERP type number is the position + 1. */
+export const HOTEL_FACILITIES = Object.freeze(['한국인스태프', '바', '사우나', '온천', '편의점', '와이파이', '호텔셔틀버스', '피트니스센터', '마사지', '카지노', '노래방', '기타스포츠', '레스토랑', '수영장', '워터파크', '쇼핑몰', '세탁소']);
+export const HOTEL_ROOM_ITEMS = Object.freeze(['TV', '전화', '커피포트', '냉장고', '한국방송', '헤어드라이어', '에어컨', '와이파이', '금고']);
+
 const text = (value, where, max, { optional = false, multiline = false } = {}) => {
   if (optional && (value === undefined || value === '')) return '';
   if (typeof value !== 'string' || !value.trim() || value !== value.trim() || value.length > max) fail(`${where}는 앞뒤 공백 없는 1~${max}자 문자열이어야 합니다.`);
   if (!multiline && /[\r\n]/.test(value)) fail(`${where}에는 줄바꿈을 넣지 마세요.`);
   return value;
 };
+
+function hotelRows(value, where, names) {
+  if (value === undefined) return [];
+  if (!Array.isArray(value) || new Set(value).size !== value.length || value.some(name => !names.includes(name))) fail(`${where}는 중복 없이 ${names.join('/')} 중에서 고른 배열입니다. 목록에 없는 시설은 description에 적으세요.`);
+  return [...value];
+}
+/** ERP has whole stars only; anything else (4.5) is its 직접입력 choice with a typed name. */
+function hotelStar(value, where) {
+  if (typeof value === 'number' && value >= 1 && value <= 5 && Number.isInteger(value * 2)) return Number.isInteger(value) ? { star: `${value}.0`, starName: '' } : { star: '0.0', starName: `${value}성` };
+  if (typeof value === 'string') return { star: '0.0', starName: text(value, where + '.star', 20) };
+  fail(`${where}.star는 원문의 등급 숫자(1~5, 0.5 단위)입니다. 숫자 등급이 없으면 원문의 등급 표기를 문자열로 적으세요.`);
+}
+const clock = (value, where) => value === undefined || value === '' ? '' : /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value) ? value : fail(`${where}는 HH:MM 24시간 형식입니다(예: 14:00).`);
+const operating = (names, chosen) => JSON.stringify(names.map((name, index) => ({ type: index + 1, operating: chosen.includes(name) ? 1 : 0 })));
 
 /** Keep source paragraphs intact; sections are an authoring convenience, not duplicated storage. */
 function descriptionText(item, where) {
@@ -77,6 +95,25 @@ export const CONTENT_TYPES = Object.freeze({
       return { departport: item.departport };
     },
     fields: item => ({ departport: DEPARTPORTS[item.departport] })
+  },
+  // The hotel form has no keyword field; its list wraps names in a link and its add response has no id.
+  hotel: {
+    label: '호텔', path: 'hotel', keyword: false, extra: ['star', 'address', 'tel', 'homepage', 'checkIn', 'checkOut', 'facilities', 'roomItems'],
+    check: (item, where) => {
+      const homepage = text(item.homepage, where + '.homepage', 200, { optional: true });
+      if (homepage && !/^https?:\/\/[^\s<>"]+$/.test(homepage)) fail(`${where}.homepage는 http(s) 주소입니다.`);
+      return {
+        ...hotelStar(item.star, where), address: text(item.address, where + '.address', 200, { optional: true }), tel: text(item.tel, where + '.tel', 50, { optional: true }), homepage,
+        checkIn: clock(item.checkIn, where + '.checkIn'), checkOut: clock(item.checkOut, where + '.checkOut'),
+        facilities: hotelRows(item.facilities, where + '.facilities', HOTEL_FACILITIES), roomItems: hotelRows(item.roomItems, where + '.roomItems', HOTEL_ROOM_ITEMS)
+      };
+    },
+    fields: item => ({
+      summary: '', badge: '[]', facility: '[""]', room: '[""]', geo_lat: '', geo_lng: '', hotelpoi_code: '', hotelpoi_name: '', hotelpoi_star: '', hotelpoi_city_name_ko: '', hotelpoi_name_ko: '',
+      fixed_facility: operating(HOTEL_FACILITIES, item.facilities), fixed_room: operating(HOTEL_ROOM_ITEMS, item.roomItems), badge1: '', badge2: '', badge3: '',
+      star: item.star, ...(item.star === '0.0' ? { star_name: item.starName } : {}), check_in: item.checkIn, check_out: item.checkOut, day_off: '',
+      airport_distance: '', airport_duration: '', downtown_distance: '', downtown_duration: '', address: item.address, address2: '', location: '', homepage: item.homepage, tel: item.tel, fax: '', precautions: '', additional_info: ''
+    })
   }
 });
 
@@ -87,7 +124,7 @@ export function validateContentPlan(contents, { imageIds = new Set() } = {}) {
     const where = `contents[${index}]`;
     if (!item || typeof item !== 'object' || Array.isArray(item)) fail(`${where}는 객체여야 합니다.`);
     const type = CONTENT_TYPES[item.type] ?? fail(`${where}.type은 ${Object.keys(CONTENT_TYPES).join('/')} 중 하나입니다.`);
-    const allowed = ['type', 'key', 'name', 'nameEn', 'cityLabel', 'description', 'descriptionSections', 'keyword', 'images', ...type.extra];
+    const allowed = ['type', 'key', 'name', 'nameEn', 'cityLabel', 'description', 'descriptionSections', ...(type.keyword === false ? [] : ['keyword']), 'images', ...type.extra];
     const extra = Object.keys(item).filter(key => !allowed.includes(key));
     if (extra.length) fail(`${where}(${type.label})에 지원하지 않는 항목이 있습니다: ${extra.join(', ')}`);
     if (typeof item.key !== 'string' || !KEY.test(item.key)) fail(`${where}.key는 영문 소문자·숫자·하이픈 1~40자입니다.`);
@@ -107,16 +144,23 @@ export function validateContentPlan(contents, { imageIds = new Set() } = {}) {
 
 /** Exact multipart fields of the native content add form for one item. */
 export function contentFields(item, region, erpImageIds) {
+  const type = CONTENT_TYPES[item.type];
   return {
     image_sort: JSON.stringify({ old: [], new: erpImageIds.map((name, value) => ({ name, value })) }),
     name_ko: item.name, name: item.nameEn, continent: region.continentId, country: region.countryId, city: region.cityId,
-    use_flag: 'True', not_use_reason: '', description: item.description, keyword: item.keyword,
-    ...CONTENT_TYPES[item.type].fields(item)
+    use_flag: 'True', not_use_reason: '', description: item.description, ...(type.keyword === false ? {} : { keyword: item.keyword }),
+    ...type.fields(item)
   };
 }
 
 export function contentSummary(items, existing) {
   return items.map(item => `${CONTENT_TYPES[item.type].label} · ${item.name} (${item.cityLabel}) — ${existing[item.key] ? '기존 재사용 ' + existing[item.key] : '신규 생성'}, 사진 ${item.images.length ? item.images.length + '장' : '없음'}, 입력 설명 ${item.description.length}자${existing[item.key] ? ' (기존 내용 유지)' : ''}`);
+}
+
+/** Advisory: hotel facts left out of the plan, so the author re-checks the source and can report them. */
+export function hotelGaps(items) {
+  const facts = { nameEn: '영문명', address: '주소', tel: '전화', homepage: '홈페이지', checkIn: '체크인', checkOut: '체크아웃', facilities: '부대시설', roomItems: '객실 비품', images: '사진' };
+  return items.filter(item => item.type === 'hotel').map(item => ({ name: item.name, missing: Object.entries(facts).filter(([key]) => !item[key].length).map(([, label]) => label) })).filter(row => row.missing.length);
 }
 
 /** Advisory only: a short authoritative source is valid and never triggers invented filler. */

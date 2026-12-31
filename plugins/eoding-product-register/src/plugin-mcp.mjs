@@ -13,7 +13,7 @@ const dataDir = process.env.EODING_DATA_DIR || process.env.PLUGIN_DATA || path.j
 const python = path.join(dataDir, 'python', process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python');
 if (!process.env.EODING_PYTHON && existsSync(python)) process.env.EODING_PYTHON = python;
 const runtime = new ProductImportPlugin({ dataDir, inputDir: process.env.EODING_INPUT_DIR });
-const server = new McpServer({ name: 'eoding-product-register', version: '0.6.3' });
+const server = new McpServer({ name: 'eoding-product-register', version: '0.6.4' });
 const id = z.string().uuid();
 const object = z.record(z.unknown());
 const readonly = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
@@ -25,9 +25,9 @@ const safe = fn => async args => {
 };
 const register = (name, description, inputSchema, annotations, handler) => server.registerTool(name, { description, inputSchema, annotations }, safe(handler));
 register('product_import_capabilities', 'Read plugin scope, installation paths and the source → prepare → authorized review → result workflow.', {}, readonly, async () => ({
-  version: '0.6.3', transport: 'stdio', requiresLlmApiKey: false,
-  scope: ['new-private-basic', 'display-images', 'detail-reference-content', 'schedule', 'all-days-meals', 'optional-season-prices-flight', 'optional-single-departure', 'fit-private-product-options-sales-contents', 'erp-contents-place-meal-shopping-optionaltour-meeting', 'package-day-content-cards', 'product-extra-options'],
-  excluded: ['existing-product-overwrite', 'multiple-events', 'hotel-assignment', 'publish', 'sales-channel'],
+  version: '0.6.4', transport: 'stdio', requiresLlmApiKey: false,
+  scope: ['new-private-basic', 'display-images', 'detail-reference-content', 'schedule', 'all-days-meals', 'optional-season-prices-flight', 'optional-single-departure', 'fit-private-product-options-sales-contents', 'erp-contents-place-meal-shopping-optionaltour-meeting-hotel', 'package-day-content-cards', 'package-day-planned-hotels', 'product-extra-options'],
+  excluded: ['existing-product-overwrite', 'multiple-events', 'hotel-confirmation', 'hotel-link-on-existing-event', 'publish', 'sales-channel'],
   requiresUserAuthorization: true, approvalModes: ['human-form', 'explicit-user-delegation'], liveEndToEndVerified: false,
   setupTargetMs: SETUP_TARGET_MS, timingIncludes: ['source-collection', 'AI-coordination', 'user-waits', 'ERP-writes', 'independent-readback'], timingIsGuarantee: false,
   optimizations: ['flight-duration-preflight', 'bounded-image-batch', 'source-supplement', 'explicit-wait-accounting', 'retained-login-session', 'batched-erp-lookups', 'compact-progress', 'dependency-cache-reuse', 'single-final-product-read', 'bounded-content-review', 'background-content-progress', 'all-skills-runtime-cache', 'condition-based-fit-schedule', 'atomic-package-day-snapshot', 'append-only-day-content-cards', 'compact-default-responses', 'revision-aware-progress', 'optional-schema-example', 'source-echo-elision'],
@@ -53,8 +53,10 @@ register('product_import_source', 'Collect a public URL, every worksheet of an x
 register('product_import_image', 'Collect one source image from a public URL or EODING_INPUT_DIR. Returns an image ID and byte evidence. Keep display/detail roles separate. No ERP upload occurs.', {
   id, url: z.string().url().optional(), filePath: z.string().optional(), alt: z.string().min(1).max(1000)
 }, { ...local, openWorldHint: true }, args => runtime.image(args));
-register('product_import_prepare', 'Validate and persist an AI-authored draft. Returns grouped missing questions. Use the exact sourceDescriptor from the job; identity, hashes, paths and itinerary mappings are generated internally. Missing source photos, gallery images, the one-line description or a much shortened detail text are returned as questions: fix them. Only when the source really lacks them use omissions:[{item:"photos"|"gallery"|"detail",reason}] and tell the user. Never saves ERP.', {
+register('product_import_prepare', 'Validate and persist an AI-authored draft. Returns grouped missing questions. Use the exact sourceDescriptor from the job; identity, hashes, paths and itinerary mappings are generated internally. Missing source photos, gallery images, the one-line description, a thin product_description or a much shortened detail text are returned as questions: fix them. Classify every source section in sourceSections:[{title,target,reason?}] before writing; the product-point section, photo placement and guide statement are checked against the source. Leave near-duplicate or unrelated photos out with excludeImages:[{id,reason}]. Only when the source really lacks them use omissions:[{item:"photos"|"gallery"|"detail"|"sections"|"point"|"layout"|"guide"|"intro"|"shopping",reason}] and tell the user. Relay validation.notices to the user. Never saves ERP.', {
   id, product: object, registration: object,
+  sourceSections: z.array(z.object({ title: z.string(), target: z.string(), reason: z.string().optional() }).strict()).max(60).optional(),
+  excludeImages: z.array(z.object({ id: z.string(), reason: z.string().min(5).max(300) }).strict()).max(20).optional(),
   omissions: z.array(z.object({ item: z.string(), reason: z.string().min(5).max(300) }).strict()).max(60).optional()
 }, local, args => runtime.prepare(args));
 register('product_import_images', 'Collect 1-20 approved public or local images in one call, with at most four concurrent reads. Deduplicates by bytes and shrinks photos over 2MB. Unreadable photos are returned in failed while the others are kept. After a package is saved, new photos are kept for its content cards only. Never uploads to ERP.', {
@@ -92,7 +94,7 @@ register('product_import_approve', 'Submit the existing localhost review form on
 register('product_fit_schema', 'Read the FIT (자유여행: tours, tickets, activities, hotels) plan format and sales-quality checklist before preparing a FIT draft.', {}, readonly, async () => ({
   instructions: await readFile(new URL('../skills/eoding-product-register/references/fit.md', import.meta.url), 'utf8')
 }));
-register('product_fit_prepare', 'Validate and persist an AI-authored FIT draft (master, images, place contents, options, sales, reference, schedule, terms) on an existing source job whose images were collected with product_import_images. Rejects dropped source photos; omissions:[{item:"photos"|"photo:<key>",reason}] only when they are unusable. Never saves ERP.', {
+register('product_fit_prepare', 'Validate and persist an AI-authored FIT draft (master, images, place contents, options, sales, reference, schedule, terms) on an existing source job whose images were collected with product_import_images. Rejects dropped source photos; omissions:[{item:"photos"|"photo:<key>"|"text:<key>",reason}] only when they are unusable. Never saves ERP.', {
   id, fit: object,
   omissions: z.array(z.object({ item: z.string(), reason: z.string().min(5).max(300) }).strict()).max(60).optional()
 }, local, args => runtime.fitPrepare(args));
@@ -103,10 +105,10 @@ register('product_fit_register', 'Start the reviewed FIT ERP writes (images → 
   id, companyId: z.string().min(1), accountName: z.string().min(1), planDigest: z.string().regex(/^[a-f0-9]{64}$/),
   delegation: z.object({ explicitUserRequest: z.literal(true), userInstruction: z.string().min(1).max(2000) }).strict()
 }, { ...local, destructiveHint: true, openWorldHint: true }, args => runtime.fitRegister(args));
-register('product_content_schema', 'Read the ERP content (관광지 place, 식당 meal, 쇼핑 shopping, 선택관광 optionaltour, 미팅장소 meeting) format and rules before preparing contents.', {}, readonly, async () => ({
+register('product_content_schema', 'Read the ERP content (관광지 place, 식당 meal, 쇼핑 shopping, 선택관광 optionaltour, 미팅장소 meeting, 호텔 hotel) format and rules before preparing contents.', {}, readonly, async () => ({
   instructions: await readFile(new URL('../skills/eoding-product-register/references/contents.md', import.meta.url), 'utf8')
 }));
-register('product_content_prepare', 'Validate and persist 1-50 ERP contents on a source job. Preserve source details in description or descriptionSections:[{title?,text}], combined up to 12000 characters. Returns nonblocking description-quality signals. Photos come only from images collected on this job; never search elsewhere. A content whose named photo exists in the source is rejected without images unless omissions:[{item:"photo:<key>",reason}] explains it. Never saves ERP.', {
+register('product_content_prepare', 'Validate and persist 1-50 ERP contents on a source job. Preserve source details in description or descriptionSections:[{title?,text}], combined up to 12000 characters. Returns nonblocking description-quality signals. Photos come only from images collected on this job; never search elsewhere. A content whose named photo exists in the source is rejected without images unless omissions:[{item:"photo:<key>",reason}] explains it. A description much shorter than what the source says under the same name is rejected too (omissions item "text:<key>"). Never saves ERP.', {
   id, contents: z.array(object).min(1).max(50),
   omissions: z.array(z.object({ item: z.string(), reason: z.string().min(5).max(300) }).strict()).max(60).optional()
 }, local, args => runtime.contentPrepare(args));
@@ -117,17 +119,17 @@ register('product_content_register', 'Start missing reviewed contents in the bac
   id, companyId: z.string().min(1), accountName: z.string().min(1), planDigest: z.string().regex(/^[a-f0-9]{64}$/),
   delegation: z.object({ explicitUserRequest: z.literal(true), userInstruction: z.string().min(1).max(2000) }).strict()
 }, { ...local, destructiveHint: true, openWorldHint: true }, args => runtime.contentRegister(args));
-register('product_day_contents_schema', 'Read the package day content card format (관광지 place, 식당 meal, 선택관광 optionaltour linked into an existing package schedule day) before preparing it.', {}, readonly, async () => ({
+register('product_day_contents_schema', 'Read the package day contents format before preparing it: content cards (관광지 place, 식당 meal, 선택관광 optionaltour) and planned hotels (예정 호텔) linked into an existing package schedule day.', {}, readonly, async () => ({
   instructions: await readFile(new URL('../skills/eoding-product-register/references/day-contents.md', import.meta.url), 'utf8')
 }));
-register('product_day_contents_prepare', 'Validate and persist day content cards for a saved package schedule: existing contents by contentId or exact name+cityLabel, or new ones defined in contents (created only when no exact active record exists). Omit productId/scheduleId to use this job\'s verified package result. A new content whose named photo exists in the source is rejected without images unless omissions:[{item:"photo:<key>",reason}] explains it. Never saves ERP.', {
+register('product_day_contents_prepare', 'Validate and persist day content cards (days[].cards) and planned hotels (days[].hotels) for a saved package schedule. If the source names hotels or hotel candidates, link all of them to every overnight day; never to in-flight nights or the last day, and never as confirmed. References: existing contents by contentId or exact name+cityLabel, or new ones defined in contents (created only when no exact active record exists). Omit productId/scheduleId to use this job\'s verified package result. A new content whose named photo exists in the source is rejected without images unless omissions:[{item:"photo:<key>",reason}] explains it. A description much shorter than what the source says under the same name is rejected too (omissions item "text:<key>"). Never saves ERP.', {
   id, dayContents: object,
   omissions: z.array(z.object({ item: z.string(), reason: z.string().min(5).max(300) }).strict()).max(60).optional()
 }, local, args => runtime.dayContentsPrepare(args));
-register('product_day_contents_review', 'Read-only day contents review: read the schedule detail JSON, resolve every referenced content (reuse or create) and existing cards in the logged-in dedicated browser. Returns a Korean per-day summary and planDigest. Never saves ERP.', {
+register('product_day_contents_review', 'Read-only day contents review: read the schedule detail JSON, resolve every referenced content and hotel (reuse or create), existing cards and linked hotels in the logged-in dedicated browser. Returns a Korean per-day summary and planDigest. Never saves ERP.', {
   id
 }, { ...local, openWorldHint: true }, args => runtime.dayContentsReview(args));
-register('product_day_contents_register', 'Start the reviewed day content cards in the background: create missing contents, append cards after each day\'s last step (existing rows, meals and hotels unchanged), verify each day by an independent readback and finish with a final readback. Requires the review binding and a direct user instruction. Poll product_import_get({id,compact:true}).dayContents. A continuation reconciles the journal first; an unanswered save is never retried automatically.', {
+register('product_day_contents_register', 'Start the reviewed day content cards in the background: create missing contents, append cards after each day\'s last step, link planned hotels to the day\'s hotel slot as 예정 (existing rows, meals and linked hotels unchanged), verify each save by an independent readback and finish with a final readback. Requires the review binding and a direct user instruction. Poll product_import_get({id,compact:true}).dayContents. A continuation reconciles the journal first; an unanswered save is never retried automatically.', {
   id, companyId: z.string().min(1), accountName: z.string().min(1), planDigest: z.string().regex(/^[a-f0-9]{64}$/),
   delegation: z.object({ explicitUserRequest: z.literal(true), userInstruction: z.string().min(1).max(2000) }).strict()
 }, { ...local, destructiveHint: true, openWorldHint: true }, args => runtime.dayContentsRegister(args));

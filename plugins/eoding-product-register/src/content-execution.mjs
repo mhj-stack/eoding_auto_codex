@@ -30,7 +30,13 @@ async function findContentRows(page, item) {
   return body.data;
 }
 
-const exactMatches = (rows, item) => rows.filter(row => row.list_name_ko === item.name && row.list_city === cityName(item.cityLabel) && row.list_use_flag === 'Y').map(row => String(row.id));
+/** Hotel rows arrive as `<a href="...">NAME</a>`; every other list returns the plain name. */
+export function listedName(type, value) {
+  if (type !== 'hotel') return value;
+  const entities = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' };
+  return String(value ?? '').replace(/<[^>]*>/g, '').replace(/&(?:#(\d+)|#x([0-9a-f]+)|([a-z]+));/gi, (all, decimal, hex, name) => decimal ? String.fromCodePoint(Number(decimal)) : hex ? String.fromCodePoint(parseInt(hex, 16)) : entities[name.toLowerCase()] ?? all).trim();
+}
+const exactMatches = (rows, item) => rows.filter(row => listedName(item.type, row.list_name_ko) === item.name && row.list_city === cityName(item.cityLabel) && row.list_use_flag === 'Y').map(row => String(row.id));
 const searchKey = item => `${item.type}\u0000${item.name}`;
 
 export async function findContents(page, item) {
@@ -49,6 +55,24 @@ export async function verifyContentDescription(page, item, contentId) {
   if (saved.names?.length !== 1 || saved.names[0] !== item.name || saved.use?.length !== 1 || saved.use[0] !== 'True') fail(`${item.name}(${contentId}) 저장 후 콘텐츠 이름·사용 상태가 맞지 않습니다.`);
   const newlines = value => value.replace(/\r\n?/g, '\n');
   if (saved.descriptions?.length !== 1 || typeof saved.descriptions[0] !== 'string' || newlines(saved.descriptions[0]) !== newlines(item.description)) fail(`${item.name}(${contentId}) 저장 후 설명 전체가 일치하지 않습니다. 잘림·변경 여부를 확인하세요. 자동으로 다시 저장하지 않습니다.`);
+}
+
+/** Verify every hotel value we sent from the native change form: texts, star, region, facility rows and photos. */
+export async function verifyHotel(page, item, contentId, region, erpImageIds) {
+  const sent = contentFields(item, region, erpImageIds), newlines = value => String(value ?? '').replace(/\r\n?/g, '\n');
+  const saved = await page.evaluate(async ({ url }) => {
+    const response = await fetch(url, { credentials: 'same-origin', cache: 'no-store', redirect: 'error' });
+    if (response.status !== 200) throw new Error(`호텔 콘텐츠 조회 실패 ${response.status}: ${url}`);
+    const doc = new DOMParser().parseFromString(await response.text(), 'text/html'), fields = {};
+    for (const field of doc.querySelectorAll('#hotel_form [name]')) if (!(field.name in fields)) fields[field.name] = field.dataset.initId ?? field.value ?? '';
+    const rows = kind => [...doc.querySelectorAll(`#${kind}_tbody tr.fixed_row`)].map(row => row.querySelector('select')?.value ?? '').join('');
+    return { fields, facility: rows('facility'), room: rows('room'), images: [...doc.querySelectorAll('.image_list')].map(image => image.dataset.id) };
+  }, { url: `/contents/hotel/${contentId}/change/`, hotelReadback: true });
+  const names = ['name_ko', 'name', 'use_flag', 'star', 'star_name', 'continent', 'country', 'city', 'check_in', 'check_out', 'address', 'tel', 'homepage', 'description'].filter(name => Object.hasOwn(sent, name));
+  const wrong = names.filter(name => newlines(saved.fields[name]) !== newlines(sent[name]));
+  for (const kind of ['facility', 'room']) if (saved[kind] !== JSON.parse(sent[`fixed_${kind}`]).map(row => row.operating).join('')) wrong.push(`fixed_${kind}`);
+  if (JSON.stringify(saved.images) !== JSON.stringify(erpImageIds.map(String))) wrong.push('images');
+  if (wrong.length) fail(`${item.name}(${contentId}) 저장 후 호텔 정보가 입력과 다릅니다: ${wrong.join(', ')}. ERP에서 확인하세요. 자동으로 다시 저장하지 않습니다.`);
 }
 
 /** Read-only review: regions and existing matches. Ambiguous duplicates must be cleaned up in ERP first. */
@@ -74,6 +98,9 @@ export async function resolveContents(page, items) {
 export async function runContents({ page, items, resolved, images, journal, assertIdentity, companyId, progress = () => {} }) {
   const byId = new Map(images.map(image => [image.id, image]));
   const uploaded = new Map(journal.rows.filter(row => row.phase === 'image').map(row => [row.sha256, row.erpId]));
+  const verifySaved = (item, contentId) => item.type === 'hotel'
+    ? verifyHotel(page, item, contentId, resolved.regions[item.cityLabel], item.images.map(id => uploaded.get(byId.get(id)?.sha256)))
+    : verifyContentDescription(page, item, contentId);
   const results = [];
   for (const item of items) {
     progress(`${CONTENT_TYPES[item.type].label}:${item.name}`);
@@ -88,7 +115,7 @@ export async function runContents({ page, items, resolved, images, journal, asse
       if (resolved.existing?.[item.key] && resolved.existing[item.key] !== found[0]) fail(`검토한 ${item.name}의 기존 콘텐츠 번호가 달라졌습니다. ERP에서 확인하세요.`);
       // Reused unmanaged records are never rewritten or compared to our new description.
       // An interrupted create must prove its entire body survived before being reconciled.
-      if (attempted) { await verifyContentDescription(page, item, found[0]); await assertIdentity(); }
+      if (attempted) { await verifySaved(item, found[0]); await assertIdentity(); }
       if (earlier !== found[0]) await journal.append({ phase: 'content', key: item.key, type: item.type, contentId: found[0], created: false });
       results.push({ key: item.key, type: item.type, name: item.name, contentId: found[0], created: journal.rows.some(row => row.phase === 'content' && row.key === item.key && row.created), photos: item.images.length });
       continue;
@@ -114,9 +141,15 @@ export async function runContents({ page, items, resolved, images, journal, asse
     const response = await post(page, `/contents/${CONTENT_TYPES[item.type].path}/add/`, { fields: contentFields(item, resolved.regions[item.cityLabel], erpImages) });
     let contentId = '';
     try { contentId = String(JSON.parse(response.text).id ?? ''); } catch {}
+    if (item.type === 'hotel' && response.status === 201 && !contentId) {
+      // The hotel form answers with a page address instead of an id: the exact list search is the proof.
+      const listed = await findContents(page, item);
+      if (listed.length !== 1) fail(`${item.name} 저장 후 재조회가 맞지 않습니다.`);
+      contentId = listed[0];
+    }
     if (![200, 201].includes(response.status) || !ID.test(contentId)) fail(`${CONTENT_TYPES[item.type].label} 저장 응답이 ${response.status}입니다: ${item.name}`);
     // Independent list and full-text reads overlap; both must settle before another write starts.
-    const [readback] = await readBatches([() => findContents(page, item), () => verifyContentDescription(page, item, contentId)], read => read());
+    const [readback] = await readBatches([() => findContents(page, item), () => verifySaved(item, contentId)], read => read());
     if (readback.length !== 1 || readback[0] !== contentId) fail(`${item.name} 저장 후 재조회가 맞지 않습니다.`);
     await assertIdentity();
     await journal.append({ phase: 'content', key: item.key, type: item.type, contentId, created: true });

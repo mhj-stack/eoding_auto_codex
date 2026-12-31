@@ -1,6 +1,7 @@
 import {isDeepStrictEqual as same} from 'node:util';
 import {applyProductContent} from './product-content-adapter.mjs';
 import {validateShoppingPlan} from './product-content-native.mjs';
+import {referenceBlocks} from './reference-blocks.mjs';
 const clone=value=>structuredClone(value);
 const fail=message=>{throw Error(message)};
 function preflight(plan){
@@ -16,7 +17,8 @@ function preflight(plan){
   const detail=plan?.content?.detail,elements=plan?.content?.elements;
   if(!detail||!['include','exclude','information','mainPoints'].every(k=>Array.isArray(detail[k]))||typeof detail.shoppingCount!=='string'||!(/^[0-9]+$/).test(detail.shoppingCount))blockers.push('Missing native detail plan');
   else if(['include','exclude'].some(k=>detail[k].some(r=>!r||typeof r.name!=='string'||typeof r.description!=='string'))||['information','mainPoints'].some(k=>detail[k].some(v=>typeof v!=='string'))||['includeNote','excludeNote'].some(k=>detail[k]!==undefined&&typeof detail[k]!=='string'))blockers.push('Invalid native detail values');
-  if(!Array.isArray(elements)||elements.some(e=>!e||!['1','3'].includes(String(e.type))||typeof e.text!=='string'))blockers.push('Missing native reference elements');
+  if(['localGuide','tourLeader'].some(k=>detail?.[k]!==undefined&&typeof detail[k]!=='boolean'))blockers.push('content.detail.localGuide·tourLeader는 true/false입니다.');
+  try{const {galleryOnly}=referenceBlocks(elements,new Set((Array.isArray(sources)?sources:[]).map(x=>x?.id)),plan?.content?.galleryOnly);if(galleryOnly.some(id=>!order?.includes(id)))fail('content.galleryOnly 사진은 display.images에도 있어야 합니다. 쓰지 않을 사진은 excludeImages로 빼세요.');}catch(error){blockers.push(error.message);}
   if(detail)try{validateShoppingPlan(detail.shopping);}catch(error){blockers.push(error.message);}
   return {canExecute:!blockers.length,blockers};
 }
@@ -51,7 +53,7 @@ export function createProductOnlyMediaAdapter({origin='https://basecamp.team',as
       const productId=String(current.target.productId),target={origin,productId,masterCode:current.target.masterCode,pageUrl:`${origin}/tour/master_product/${productId}/change/`,controls:clone(controls),endpoints:{display:`${origin}/tour/master_product/homepage/${productId}/`,detail:`${origin}/tour/master_product_detail/${productId}/change/`,reference:`${origin}/tour/master_product_reference/${productId}/change/`,upload:`${origin}/contents/image/create_modal/?managed_flag=false`}};
       bound=clone(current);invoked=true;
       await assertIdentity(page,clone(target));
-      saved=await applyProductContent(page,{nativePayloads:true,...(reconciledUploads?{reconciledUploads:clone(reconciledUploads)}:{}),...(reconciledDetail?{reconciledDetail:clone(reconciledDetail)}:{}),target,tenant:{companyId:plan.companyId,imageUrlPrefix:`https://media.eoding.com/media/travelagent/${plan.companyId}/imagecontent/`},display:{fields:clone(plan.display.fields),images:[],imageQuery:plan.display.imageQuery,useReferenceUploads:true,...(subset?{uploadIndexes}:{})},detail:clone(plan.content.detail),reference:{elements:clone(plan.content.elements),images},timeoutMs,identity:assertIdentity,record,verifyUploadedImage,beforeWrite:async event=>{check(context);await assertIdentity(page,clone(target));return authorizeWrite(clone(event),clone(context));}});
+      saved=await applyProductContent(page,{nativePayloads:true,...(reconciledUploads?{reconciledUploads:clone(reconciledUploads)}:{}),...(reconciledDetail?{reconciledDetail:clone(reconciledDetail)}:{}),target,tenant:{companyId:plan.companyId,imageUrlPrefix:`https://media.eoding.com/media/travelagent/${plan.companyId}/imagecontent/`},display:{fields:clone(plan.display.fields),images:[],imageQuery:plan.display.imageQuery,useReferenceUploads:true,...(subset?{uploadIndexes}:{})},detail:clone(plan.content.detail),reference:{elements:clone(plan.content.elements).map(e=>e.images?{images:e.images.map(id=>sources.find(x=>x.id===id).sha256)}:e),...(plan.content.galleryOnly?.length?{galleryOnly:plan.content.galleryOnly.map(id=>sources.find(x=>x.id===id).sha256)}:{}),images},timeoutMs,identity:assertIdentity,record,verifyUploadedImage,beforeWrite:async event=>{check(context);await assertIdentity(page,clone(target));return authorizeWrite(clone(event),clone(context));}});
       if(saved.status!=='content-verified')fail(`Media ${saved.status}; no automatic retry`);
       return clone(saved);
     },

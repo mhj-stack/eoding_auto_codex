@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { CONTENT_DESCRIPTION_LIMIT, validateContentPlan, contentFields, contentSummary, contentQuality } from '../src/content-plan.mjs';
+import { CONTENT_DESCRIPTION_LIMIT, validateContentPlan, contentFields, contentSummary, contentQuality, hotelGaps } from '../src/content-plan.mjs';
 
 const region = { cityId: '4931', countryId: '37', continentId: '3' };
 const sample = () => [
@@ -40,8 +40,31 @@ test('money and promise fields must come from the source and invalid batches are
   assert.throws(broken(v => { v[1].extra = 1; }), /지원하지 않는 항목/);
   assert.throws(broken(v => { v[0].images = ['image-z']; }), /수집한 이미지 ID가 아닙니다/);
   assert.throws(broken(v => { v.push({ ...v[0], key: 'temple-2' }); }), /같은 종류·도시·이름/);
-  assert.throws(broken(v => { v[0].type = 'hotel'; }), /place\/meal\/shopping\/optionaltour\/meeting/);
+  assert.throws(broken(v => { v[0].type = 'stay'; }), /place\/meal\/shopping\/optionaltour\/meeting\/hotel/);
   assert.throws(() => validateContentPlan([]), /1~50개/);
+});
+
+const hotel = (extra = {}) => ({ type: 'hotel', key: 'hotel-a', name: '가상 호텔', cityLabel: '시드니(SYD)', description: '가상 호텔 소개', star: 4, ...extra });
+test('a hotel maps to exactly the native hotel form fields, with every fixed facility and room row', () => {
+  const [item] = validateContentPlan([hotel({ nameEn: 'Fixture Hotel', address: '1 Fixture St', tel: '61-2-000', homepage: 'https://hotel.example/', checkIn: '14:00', checkOut: '11:00', facilities: ['세탁소', '와이파이'], roomItems: ['TV', '금고'] })]);
+  const rows = (count, on) => JSON.stringify(Array.from({ length: count }, (_, i) => ({ type: i + 1, operating: on.includes(i + 1) ? 1 : 0 })));
+  assert.deepEqual(contentFields(item, region, ['901']), {
+    image_sort: '{"old":[],"new":[{"name":"901","value":0}]}', name_ko: '가상 호텔', name: 'Fixture Hotel', continent: '3', country: '37', city: '4931', use_flag: 'True', not_use_reason: '', description: '가상 호텔 소개',
+    summary: '', badge: '[]', facility: '[""]', room: '[""]', geo_lat: '', geo_lng: '', hotelpoi_code: '', hotelpoi_name: '', hotelpoi_star: '', hotelpoi_city_name_ko: '', hotelpoi_name_ko: '',
+    fixed_facility: rows(17, [6, 17]), fixed_room: rows(9, [1, 9]), badge1: '', badge2: '', badge3: '', star: '4.0', check_in: '14:00', check_out: '11:00', day_off: '',
+    airport_distance: '', airport_duration: '', downtown_distance: '', downtown_duration: '', address: '1 Fixture St', address2: '', location: '', homepage: 'https://hotel.example/', tel: '61-2-000', fax: '', precautions: '', additional_info: ''
+  });
+  assert.deepEqual(hotelGaps([item]), [{ name: '가상 호텔', missing: ['사진'] }]);
+});
+test('half stars and written grades use the typed star name; invented or malformed hotel values are rejected', () => {
+  const fields = star => { const { star: value, star_name } = contentFields(validateContentPlan([hotel({ star })])[0], region, []); return [value, star_name]; };
+  assert.deepEqual(fields(4.5), ['0.0', '4.5성']); assert.deepEqual(fields(5), ['5.0', undefined]); assert.deepEqual(fields('준특급'), ['0.0', '준특급']);
+  const broken = extra => () => validateContentPlan([hotel(extra)]);
+  for (const star of [undefined, 0, 6, 4.2, '', null]) assert.throws(broken({ star }), /star/);
+  assert.throws(broken({ facilities: ['루프탑'] }), /description에 적으세요/); assert.throws(broken({ roomItems: ['TV', 'TV'] }), /중복 없이/);
+  assert.throws(broken({ checkIn: '2:00 PM' }), /HH:MM/); assert.throws(broken({ homepage: 'www.hotel.example' }), /http/);
+  assert.throws(broken({ keyword: 'x' }), /지원하지 않는 항목/); assert.throws(broken({ confirm: true }), /지원하지 않는 항목/);
+  assert.equal(validateContentPlan([hotel()])[0].address, '');
 });
 
 test('source sections preserve long descriptions, headings and paragraphs without duplicate storage or invented fields', () => {

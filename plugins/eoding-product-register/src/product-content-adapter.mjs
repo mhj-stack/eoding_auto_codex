@@ -1,5 +1,6 @@
 import {createHash} from 'node:crypto';
 import {applyNativeProductContent} from './product-content-native.mjs';
+import {referenceBlocks} from './reference-blocks.mjs';
 import {isDeepStrictEqual as same} from 'node:util';
 
 const MAX_UPLOAD_BYTES=2_000_000;
@@ -45,8 +46,10 @@ function validatePlan(args){
   if(!detail||typeof detail!=='object'||Array.isArray(detail)||!['include','exclude','information','mainPoints'].every(key=>Array.isArray(detail[key]))||typeof detail.shoppingCount!=='string'||!/^\d+$/.test(detail.shoppingCount)||!['includeNote','excludeNote'].every(key=>detail[key]===undefined||typeof detail[key]==='string'))fail('Invalid detail plan');
   for(const key of ['include','exclude'])for(const row of detail[key])if(!row||typeof row.name!=='string'||typeof row.description!=='string')fail('Invalid detail row');
   for(const key of ['information','mainPoints'])if(!detail[key].every(value=>typeof value==='string'))fail('Invalid detail text');
+  for(const key of ['localGuide','tourLeader'])if(detail[key]!==undefined&&typeof detail[key]!=='boolean')fail('Invalid guide information');
   if(!reference||typeof reference!=='object'||Array.isArray(reference)||!Array.isArray(reference.elements)||!Array.isArray(reference.images))fail('Invalid reference plan');
-  for(const element of reference.elements)if(!element||!['1','3'].includes(String(element.type))||typeof element.text!=='string')fail('Invalid reference element');
+  let rich;try{({rich}=referenceBlocks(reference.elements,new Set(reference.images.map(image=>image?.sha256)),reference.galleryOnly));}catch(error){fail('Invalid reference element: '+error.message);}
+  if((rich||detail.localGuide!==undefined)&&args.nativePayloads!==true)fail('Rich reference blocks and guide information require native payloads');
   if(reference.images.some(image=>image?.kind==='existing'))fail('Existing image selection is unsupported by this adapter; use a dedicated image writer before content writes');
   const seenUploads=new Set();
   for(const image of reference.images){

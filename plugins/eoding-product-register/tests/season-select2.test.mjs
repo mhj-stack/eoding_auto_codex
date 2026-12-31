@@ -37,7 +37,7 @@ for(const adornment of ['none','clear button','wrong visible label'])test(`seaso
   assert.deepEqual(writes,[]);
 });
 
-for(const scenario of ['delayed render','unrelated query response','duplicate results'])test(`season AJAX selection handles ${scenario} without relaxing exact matching`,async t=>{
+for(const scenario of ['delayed render','unrelated query response','same name first','same name second','duplicate results','approved record missing'])test(`season AJAX selection handles ${scenario} without relaxing exact matching`,async t=>{
  const browser=await chromium.launch({headless:true,args:['--host-resolver-rules=MAP * ~NOTFOUND']});t.after(()=>browser.close());
  const page=await browser.newPage(),writes=[],queries=[];
  await page.route('**/*',route=>{if(!['GET','HEAD'].includes(route.request().method()))writes.push(route.request().method());return route.abort();});
@@ -46,7 +46,7 @@ for(const scenario of ['delayed render','unrelated query response','duplicate re
   if(query!=='FX')return route.fulfill({status:503,json:{results:[]}});
   if(scenario==='unrelated query response')await new Promise(resolve=>setTimeout(resolve,100));
   const item={id:'17',text:'FX - Fixture Air'};
-  return route.fulfill({json:{results:scenario==='duplicate results'?[item,{...item,id:'18'}]:[item]}});
+  return route.fulfill({json:{results:{'same name first':[item,{...item,id:'18'}],'same name second':[{id:'9',text:'FX - Fixture Airways'},{...item,id:'18'},item],'duplicate results':[item,item],'approved record missing':[{...item,id:'18'},{...item,id:'19'}]}[scenario]??[item]}});
  });
  await page.route('https://basecamp.team/tour/master_product/1/change/',route=>route.fulfill({contentType:'text/html; charset=utf-8',body:`
   <select id="id_arrive-0-airline" data-url="/common/autocomplete/airline/"></select>
@@ -66,7 +66,7 @@ for(const scenario of ['delayed render','unrelated query response','duplicate re
   </script>`}));
  await page.goto('https://basecamp.team/tour/master_product/1/change/');
  const choice=chooseAjaxSelect(page,page.locator('#id_arrive-0-airline'),'arrive-0-airline','17','FX - Fixture Air','FX');
- if(scenario==='duplicate results'){
+ if(['duplicate results','approved record missing'].includes(scenario)){
   await assert.rejects(choice,/native Select2 exact result is missing or ambiguous/);
   assert.equal(await page.locator('#id_arrive-0-airline').inputValue(),'');assert.equal(await page.evaluate(()=>window.selectionClicks),0);
  }else{
